@@ -1,15 +1,23 @@
 package cc.coopersoft.keycloak.phone.authentication.authenticators.browser;
 
+import cc.coopersoft.keycloak.phone.utils.PhoneUsername;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.Authenticator;
+import org.keycloak.authentication.FlowStatus;
 import org.keycloak.authentication.authenticators.browser.AbstractUsernameFormAuthenticator;
+import org.keycloak.authentication.authenticators.util.AuthenticatorUtils;
+import org.keycloak.events.Details;
 import org.keycloak.forms.login.LoginFormsProvider;
+import org.keycloak.models.AuthenticatorConfigModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.models.credential.PasswordCredentialModel;
 
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
+import java.util.Optional;
+import java.util.Set;
 
 public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator implements Authenticator {
 
@@ -18,6 +26,8 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
     public static final String FIELD_LOGIN_TYPE = PhoneLoginFormSupport.FIELD_LOGIN_TYPE;
 
     public static final String USER_NOT_EXISTS = PhoneLoginFormSupport.USER_NOT_EXISTS;
+
+    private static final String FIELD_USERNAME = "username";
 
     /**
      * @deprecated 手机号登录分支已不调用此方法，覆盖不再生效，后续版本移除。
@@ -67,13 +77,89 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
         MultivaluedMap<String, String> formData = context.getHttpRequest().getDecodedFormParameters();
         if (!formData.containsKey(FIELD_LOGIN_TYPE)
                 || !"phone".equals(formData.getFirst(FIELD_LOGIN_TYPE))) {
-            if (validateUserAndPassword(context, formData)) {
-                context.success();
+            if (isPhoneAsUsernameEnabled(context) && !isUserAlreadySetBeforeUsernamePasswordAuth(context)) {
+                usernameOrPhoneLogin(context, formData);
+            } else if (validateUserAndPassword(context, formData)) {
+                passwordLoginSucceeded(context);
             }
             return;
         }
 
         PhoneLoginFormSupport.performPhoneLogin(context, formData, PHONE_LOGIN_FORM_TPL);
+    }
+
+    /**
+     * 执行器配置 {@code phoneAsUsername} 为 {@code true} 时才开启；没有执行器配置或缺少该键时关闭。
+     */
+    private static boolean isPhoneAsUsernameEnabled(AuthenticationFlowContext context) {
+        AuthenticatorConfigModel config = context.getAuthenticatorConfig();
+        if (config == null || config.getConfig() == null) {
+            return false;
+        }
+        return Boolean.parseBoolean(config.getConfig().get(PhoneOrPasswordLoginFormFactory.CONFIG_PHONE_AS_USERNAME));
+    }
+
+    private void usernameOrPhoneLogin(AuthenticationFlowContext context, MultivaluedMap<String, String> formData) {
+        String input = formData.getFirst(FIELD_USERNAME);
+        Optional<UserModel> user = PhoneUsername.findUser(context.getSession(), context.getRealm(), input);
+        if (user.isEmpty()) {
+            // 用户名 / 邮箱命中或号码找不到账户：原样交给 Keycloak，错误提示与未知用户完全一致
+            if (validateUserAndPassword(context, formData)) {
+                passwordLoginSucceeded(context);
+            }
+            return;
+        }
+        phonePasswordLogin(context, user.get(), input.strip(), formData);
+    }
+
+    /**
+     * 按号码找到的账户直接校验密码，步骤与 Keycloak {@code validateUserAndPassword} 处理表单输入时一致，
+     * 只是不再按用户名重新查找账户。
+     */
+    private void phonePasswordLogin(AuthenticationFlowContext context, UserModel user, String input,
+                                    MultivaluedMap<String, String> formData) {
+        context.clearUser();
+        context.getEvent().detail(Details.USERNAME, input);
+        // 真实用户名不许写进 ATTEMPTED_USERNAME：忘记密码页用它预填账号，USERNAME_HIDDEN 等页面状态会直接显示它
+        context.getAuthenticationSession().setAuthNote(ATTEMPTED_USERNAME, input);
+
+        if (!validatePassword(context, user, formData, true)) {
+            recordPhonePasswordFailure(context, user);
+            return;
+        }
+        if (!enabledUser(context, user)) {
+            return;
+        }
+        AuthenticatorUtils.processRememberMe(context, formData);
+        context.setUser(user);
+        passwordLoginSucceeded(context);
+    }
+
+    /**
+     * 号码分支的密码失败由这里计入暴力破解：Keycloak 在 {@code action} 返回后按 {@code ATTEMPTED_USERNAME}
+     * （用户输入的号码）按用户名 / 邮箱找账户，找不到号码主人，不会再计一次。
+     * <p>
+     * 只在 Keycloak 自己也会记失败的结果（{@code FAILED} / {@code FAILURE_CHALLENGE}）上计数：
+     * 空密码与已被锁定返回 {@code FORCE_CHALLENGE}，与原生表单一样不计。
+     */
+    private static void recordPhonePasswordFailure(AuthenticationFlowContext context, UserModel user) {
+        FlowStatus status = context.getStatus();
+        if (status != FlowStatus.FAILED && status != FlowStatus.FAILURE_CHALLENGE) {
+            return;
+        }
+        RealmModel realm = context.getRealm();
+        if (!realm.isBruteForceProtected()) {
+            return;
+        }
+        context.getProtector().failedLogin(realm, user, context.getConnection(), context.getUriInfo(),
+                Set.of(PasswordCredentialModel.TYPE));
+    }
+
+    /**
+     * 与 Keycloak 原生密码表单一样登记本次用了密码凭据，整个流程成功后 Keycloak 据此清零暴力破解计数。
+     */
+    private static void passwordLoginSucceeded(AuthenticationFlowContext context) {
+        context.success(PasswordCredentialModel.TYPE);
     }
 
     @Override

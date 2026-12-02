@@ -12,6 +12,7 @@ import org.testcontainers.utility.MountableFile;
 
 import java.io.File;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +51,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   <li>并发错误猜测绕不过输错上限，并发发送绕不过重发冷却；</li>
  *   <li>请求号码先校验再规范化：逗号列表、重复区号前缀等被拒，区号变体共用同一个冷却；
  *   验证码被成功消费后可以立即重发。</li>
+ *   <li>手机号 + 密码登录：执行器没有配置时不开启，用户名优先，失败不泄露号码主人的用户名，
+ *   暴力破解计数覆盖用户名与号码两条路径。</li>
  * </ul>
  */
 class SecurityFixesIT {
@@ -56,12 +60,28 @@ class SecurityFixesIT {
     private static final String DEFAULT_IMAGE = "quay.io/keycloak/keycloak:26.8.2";
     private static final String REALM = "sec";
     private static final String CLIENT_ID = "it-app";
+    /** 只挂 {@code auth-phone-password-login-form} 的客户端，浏览器与直授都走「手机号 + 密码」。 */
+    private static final String PHONE_CLIENT_ID = "it-phone-app";
+    private static final String PHONE_BROWSER_FLOW = "phone-password-browser";
+    private static final String PHONE_DIRECT_FLOW = "phone-password-direct";
+    /** 浏览器流程同样只挂 {@code auth-phone-password-login-form}，但执行器没有配置，即默认行为。 */
+    private static final String PHONE_DEFAULT_CLIENT_ID = "it-phone-default-app";
+    private static final String PHONE_DEFAULT_BROWSER_FLOW = "phone-password-browser-default";
+    /** realm 的暴力破解阈值：连续失败这么多次后临时锁定。其他用例的同一用户失败次数都低于它。 */
+    private static final int FAILURE_FACTOR = 3;
+    /** 等失败计数到达期望值的上限。 */
+    private static final Duration NUM_FAILURES_TIMEOUT = Duration.ofSeconds(5);
+    /** 失败计数到达期望值后继续观察的时长：重复计数或不该计的尝试若晚到，会在这段时间内显现。 */
+    private static final Duration NUM_FAILURES_SETTLE = Duration.ofMillis(1500);
+    private static final Duration NUM_FAILURES_POLL_INTERVAL = Duration.ofMillis(200);
     /** 号码写接口默认白名单里唯一的客户端：Keycloak 自带的账户中心。 */
     private static final String ACCOUNT_CONSOLE = "account-console";
     private static final String REDIRECT_URI = "http://localhost/cb";
     private static final String COOKIE_NAME = "SMS_OTP_ANSWERED";
     private static final Pattern CODE_IN_LOG = Pattern.compile(">>>\\s*([0-9]{4,8})");
     private static final Pattern FORM_ACTION = Pattern.compile("<form[^>]*action=\"([^\"]+)\"");
+    private static final Pattern RESET_LINK = Pattern.compile("href=\"([^\"]*reset-credentials[^\"]*)\"");
+    private static final Pattern AUTH_CODE = Pattern.compile("[?&]code=([^&#]+)");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String EVIL_ORIGIN = "https://evil.example";
     /** 并发用例的请求数：与审查实测时的并发度一致。 */
@@ -159,6 +179,117 @@ class SecurityFixesIT {
 
         HttpResponse<String> replay = phoneGrant(phone, code);
         assertThat(replay.statusCode()).as("重放应被拒绝: %s", replay.body()).isEqualTo(401);
+    }
+
+    // ---------- 手机号 + 密码 ----------
+
+    @Test
+    @DisplayName("直授：已验证号码可作为用户名换取令牌，错误密码与未知用户、未使用的号码响应一致")
+    void directGrantAcceptsPhoneAsUsername() throws Exception {
+        String phone = "13800138000";
+        HttpResponse<String> granted = passwordGrant(PHONE_CLIENT_ID, phone, "judy-pass");
+        assertThat(granted.statusCode()).as("号码 + 正确密码应签发令牌: %s", granted.body()).isEqualTo(200);
+        assertThat(JSON.readTree(granted.body()).path("access_token").asText()).isNotEmpty();
+
+        HttpResponse<String> wrongPassword = passwordGrant(PHONE_CLIENT_ID, phone, "wrong-pass");
+        assertThat(wrongPassword.statusCode()).as("号码 + 错误密码: %s", wrongPassword.body()).isEqualTo(400);
+        assertThat(JSON.readTree(wrongPassword.body()).path("error").asText()).isEqualTo("invalid_grant");
+
+        HttpResponse<String> unknown = passwordGrant(PHONE_CLIENT_ID, "no-such-account", "wrong-pass");
+        assertThat(unknown.statusCode()).as("未知用户: %s", unknown.body()).isEqualTo(400);
+        assertThat(JSON.readTree(wrongPassword.body())).as("错误密码的错误体应与未知用户完全一致")
+                .isEqualTo(JSON.readTree(unknown.body()));
+
+        HttpResponse<String> unusedNumber = passwordGrant(PHONE_CLIENT_ID, "13800138999", "wrong-pass");
+        assertThat(unusedNumber.statusCode()).as("合法但没有账户的号码: %s", unusedNumber.body()).isEqualTo(400);
+        assertThat(JSON.readTree(wrongPassword.body())).as("错误密码的错误体应与没有账户的号码完全一致")
+                .isEqualTo(JSON.readTree(unusedNumber.body()));
+    }
+
+    @Test
+    @DisplayName("浏览器：登录页账号填已验证号码 + 正确密码可以登录")
+    void browserAcceptsPhoneAsUsername() throws Exception {
+        Browser browser = new Browser();
+        HttpResponse<String> done = browser.loginWithPassword(PHONE_CLIENT_ID, "13800138000", "judy-pass");
+        assertThat(done.statusCode()).as("号码 + 正确密码应完成登录: %s", describe(done)).isEqualTo(302);
+        assertThat(done.headers().firstValue("Location").orElse("")).startsWith(REDIRECT_URI).contains("code=");
+    }
+
+    @Test
+    @DisplayName("浏览器：号码 + 错误密码后失败页与忘记密码页都不出现号码主人的用户名")
+    void failedPhoneLoginDoesNotLeakUsernameToResetPage() throws Exception {
+        Browser browser = new Browser();
+        HttpResponse<String> failed = browser.loginWithPassword(PHONE_CLIENT_ID, "13800138000", "wrong-pass");
+        assertThat(failed.statusCode()).as("错误密码应停留在登录页: %s", describe(failed)).isEqualTo(200);
+        assertThat(failed.body()).as("失败页不应出现号码主人的用户名").doesNotContain("judy");
+
+        Matcher resetLink = RESET_LINK.matcher(failed.body());
+        assertThat(resetLink.find()).as("登录页应包含忘记密码链接: %s", describe(failed)).isTrue();
+        HttpResponse<String> reset = browser.get(resetLink.group(1).replace("&amp;", "&"));
+        assertThat(reset.statusCode()).as("忘记密码页: %s", describe(reset)).isEqualTo(200);
+        assertThat(reset.body()).as("不应预填号码主人的用户名").doesNotContain("judy");
+    }
+
+    @Test
+    @DisplayName("浏览器：执行器没有 phoneAsUsername 配置时不接受号码 + 密码，用户名登录不受影响")
+    void phoneAsUsernameIsOffWithoutConfig() throws Exception {
+        HttpResponse<String> byPhone = new Browser()
+                .loginWithPassword(PHONE_DEFAULT_CLIENT_ID, "13800138000", "judy-pass");
+        assertThat(byPhone.statusCode()).as("默认关闭时号码不能当账号: %s", describe(byPhone)).isEqualTo(200);
+
+        HttpResponse<String> byUsername = new Browser().loginWithPassword(PHONE_DEFAULT_CLIENT_ID, "judy", "judy-pass");
+        assertThat(byUsername.statusCode()).as("用户名 + 密码应完成登录: %s", describe(byUsername)).isEqualTo(302);
+        assertThat(byUsername.headers().firstValue("Location").orElse("")).startsWith(REDIRECT_URI).contains("code=");
+    }
+
+    @Test
+    @DisplayName("暴力破解：用户名与号码两条路径的错误密码都计数，空密码不计，登录成功后清零")
+    void bruteForceCountsBothPathsAndSuccessClears() throws Exception {
+        String userId = findUser("liam").get("id").asText();
+        String phone = "13800138001";
+
+        assertThat(new Browser().loginWithPassword(PHONE_CLIENT_ID, "liam", "wrong-pass").statusCode()).isEqualTo(200);
+        assertThat(awaitStableNumFailures(userId, 1)).as("用户名 + 错误密码应只计一次").isEqualTo(1);
+
+        assertThat(new Browser().loginWithPassword(PHONE_CLIENT_ID, phone, "").statusCode()).isEqualTo(200);
+        assertThat(new Browser().loginWithPassword(PHONE_CLIENT_ID, phone, "wrong-pass").statusCode()).isEqualTo(200);
+        assertThat(awaitStableNumFailures(userId, 2)).as("号码 + 错误密码应只计一次，空密码不计").isEqualTo(2);
+
+        HttpResponse<String> done = new Browser().loginWithPassword(PHONE_CLIENT_ID, phone, "liam-pass");
+        assertThat(done.statusCode()).as("未达阈值时号码 + 正确密码应完成登录: %s", describe(done)).isEqualTo(302);
+        assertThat(awaitStableNumFailures(userId, 0)).as("登录成功后计数应清零").isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("暴力破解：号码路径连续输错达到阈值后锁定，锁定期间正确密码也不能登录且不再计数")
+    void bruteForceLocksAccountOnPhonePath() throws Exception {
+        String userId = findUser("mia").get("id").asText();
+        String phone = "13800138002";
+        for (int i = 0; i < FAILURE_FACTOR; i++) {
+            assertThat(new Browser().loginWithPassword(PHONE_CLIENT_ID, phone, "wrong-pass").statusCode())
+                    .isEqualTo(200);
+        }
+        assertThat(awaitStableNumFailures(userId, FAILURE_FACTOR)).isEqualTo(FAILURE_FACTOR);
+        assertThat(bruteForceStatus(userId).path("disabled").asBoolean()).as("应被临时锁定").isTrue();
+
+        HttpResponse<String> byPhone = new Browser().loginWithPassword(PHONE_CLIENT_ID, phone, "mia-pass");
+        assertThat(byPhone.statusCode()).as("锁定期间号码 + 正确密码: %s", describe(byPhone)).isEqualTo(200);
+        HttpResponse<String> byUsername = new Browser().loginWithPassword(PHONE_CLIENT_ID, "mia", "mia-pass");
+        assertThat(byUsername.statusCode()).as("锁定期间用户名 + 正确密码: %s", describe(byUsername)).isEqualTo(200);
+        assertThat(awaitStableNumFailures(userId, FAILURE_FACTOR)).as("锁定期间的尝试不计数")
+                .isEqualTo(FAILURE_FACTOR);
+    }
+
+    @Test
+    @DisplayName("用户名优先：账号输入既是某账户的用户名又是另一账户的已验证号码时，登录的是用户名那个账户")
+    void usernameTakesPrecedenceOverPhone() throws Exception {
+        String number = "13800138003";
+        HttpResponse<String> owner = new Browser().loginWithPassword(PHONE_CLIENT_ID, number, number + "-pass");
+        assertThat(owner.statusCode()).as("用户名账户的密码应完成登录: %s", describe(owner)).isEqualTo(302);
+        assertThat(loggedInUsername(PHONE_CLIENT_ID, owner)).isEqualTo(number);
+
+        HttpResponse<String> phoneOwner = new Browser().loginWithPassword(PHONE_CLIENT_ID, number, "nora-pass");
+        assertThat(phoneOwner.statusCode()).as("号码主人的密码不应生效: %s", describe(phoneOwner)).isEqualTo(200);
     }
 
     // ---------- 频控 ----------
@@ -502,9 +633,64 @@ class SecurityFixesIT {
                 adminToken()).body()).findValuesAsText("type");
     }
 
+    /** 管理端暴力破解状态：{@code numFailures}、{@code disabled} 等。 */
+    private static JsonNode bruteForceStatus(String userId) throws Exception {
+        return JSON.readTree(adminGet("/admin/realms/" + REALM + "/attack-detection/brute-force/users/" + userId,
+                adminToken()).body());
+    }
+
+    /**
+     * 轮询失败计数，等它到达期望值后再观察 {@link #NUM_FAILURES_SETTLE}，确认没有晚到的计数。
+     * 观察期内计数一变就返回变化后的值，让断言失败；始终没到期望值时返回超时前最后读到的值。
+     */
+    private static int awaitStableNumFailures(String userId, int expected) throws Exception {
+        long deadline = System.nanoTime() + NUM_FAILURES_TIMEOUT.toNanos();
+        int actual = numFailures(userId);
+        while (actual != expected && System.nanoTime() < deadline) {
+            Thread.sleep(NUM_FAILURES_POLL_INTERVAL.toMillis());
+            actual = numFailures(userId);
+        }
+        if (actual != expected) {
+            return actual;
+        }
+        long settleEnd = System.nanoTime() + NUM_FAILURES_SETTLE.toNanos();
+        while (System.nanoTime() < settleEnd) {
+            Thread.sleep(NUM_FAILURES_POLL_INTERVAL.toMillis());
+            actual = numFailures(userId);
+            if (actual != expected) {
+                return actual;
+            }
+        }
+        return actual;
+    }
+
+    private static int numFailures(String userId) throws Exception {
+        return bruteForceStatus(userId).path("numFailures").asInt();
+    }
+
+    /** 用登录成功后回调地址里的授权码换取令牌，返回令牌里的用户名。 */
+    private static String loggedInUsername(String clientId, HttpResponse<String> redirect) throws Exception {
+        Matcher code = AUTH_CODE.matcher(redirect.headers().firstValue("Location").orElse(""));
+        assertThat(code.find()).as("回调地址应带授权码: %s", describe(redirect)).isTrue();
+        HttpResponse<String> tokens = http().send(HttpRequest.newBuilder(uri("/realms/" + REALM + "/protocol/openid-connect/token"))
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .POST(HttpRequest.BodyPublishers.ofString(form(Map.of(
+                                "grant_type", "authorization_code",
+                                "client_id", clientId,
+                                "code", URLDecoder.decode(code.group(1), StandardCharsets.UTF_8),
+                                "redirect_uri", REDIRECT_URI))))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(tokens.statusCode()).as("授权码换令牌: %s", tokens.body()).isEqualTo(200);
+        String payload = JSON.readTree(tokens.body()).path("access_token").asText().split("\\.")[1];
+        return JSON.readTree(Base64.getUrlDecoder().decode(payload)).path("preferred_username").asText();
+    }
+
     // ---------- realm setup ----------
 
     private static void importRealm() throws Exception {
+        // 开启暴力破解。quickLoginCheckMilliSeconds 设为 1 毫秒，关掉「两次失败间隔过短即锁定一分钟」，
+        // 否则相邻用例对同一用户的偶发失败会锁住账户
         String realm = """
                 {
                   "realm": "%1$s",
@@ -512,6 +698,11 @@ class SecurityFixesIT {
                   "sslRequired": "none",
                   "loginTheme": "phone-it",
                   "browserFlow": "sms-browser",
+                  "resetPasswordAllowed": true,
+                  "bruteForceProtected": true,
+                  "failureFactor": %3$d,
+                  "waitIncrementSeconds": 60,
+                  "quickLoginCheckMilliSeconds": 1,
                   "registrationAllowed": true,
                   "registrationFlow": "phone-registration",
                   "requiredActions": [{
@@ -525,7 +716,21 @@ class SecurityFixesIT {
                     "standardFlowEnabled": true,
                     "directAccessGrantsEnabled": true,
                     "redirectUris": ["http://localhost/*"]
+                  }, {
+                    "clientId": "it-phone-app",
+                    "publicClient": true,
+                    "standardFlowEnabled": true,
+                    "directAccessGrantsEnabled": true,
+                    "redirectUris": ["http://localhost/*"]
+                  }, {
+                    "clientId": "it-phone-default-app",
+                    "publicClient": true,
+                    "standardFlowEnabled": true,
+                    "redirectUris": ["http://localhost/*"]
                   }],
+                  "authenticatorConfig": [
+                    {"alias": "phone-as-username", "config": {"phoneAsUsername": "true"}}
+                  ],
                   "authenticationFlows": [
                     {
                       "alias": "sms-browser", "providerId": "basic-flow", "topLevel": true, "builtIn": false,
@@ -560,15 +765,45 @@ class SecurityFixesIT {
                         {"authenticator": "everybody-phone-authenticator", "requirement": "REQUIRED", "priority": 10,
                          "authenticatorFlow": false, "userSetupAllowed": false}
                       ]
+                    },
+                    {
+                      "alias": "phone-password-browser", "providerId": "basic-flow", "topLevel": true, "builtIn": false,
+                      "authenticationExecutions": [
+                        {"authenticator": "auth-phone-password-login-form", "requirement": "REQUIRED", "priority": 10,
+                         "authenticatorFlow": false, "userSetupAllowed": false,
+                         "authenticatorConfig": "phone-as-username"}
+                      ]
+                    },
+                    {
+                      "alias": "phone-password-browser-default", "providerId": "basic-flow", "topLevel": true,
+                      "builtIn": false,
+                      "authenticationExecutions": [
+                        {"authenticator": "auth-phone-password-login-form", "requirement": "REQUIRED", "priority": 10,
+                         "authenticatorFlow": false, "userSetupAllowed": false}
+                      ]
+                    },
+                    {
+                      "alias": "phone-password-direct", "providerId": "basic-flow", "topLevel": true, "builtIn": false,
+                      "authenticationExecutions": [
+                        {"authenticator": "direct-grant-validate-username-phone", "requirement": "REQUIRED",
+                         "priority": 10, "authenticatorFlow": false, "userSetupAllowed": false},
+                        {"authenticator": "direct-grant-validate-password", "requirement": "REQUIRED", "priority": 20,
+                         "authenticatorFlow": false, "userSetupAllowed": false}
+                      ]
                     }
                   ],
-                  "users": [%3$s, %4$s, %5$s, %6$s, %7$s, %8$s, %9$s, %10$s, %11$s]
+                  "users": [%4$s]
                 }
-                """.formatted(REALM, CLIENT_ID,
+                """.formatted(REALM, CLIENT_ID, FAILURE_FACTOR, String.join(", ",
                 user("alice", "13900000001"), user("bob", "13900000002"), user("carol", "13900000003"),
                 user("dave", "13900000004"), user("erin", "13900000005"),
                 passwordOnlyUser("grace", null), passwordOnlyUser("henry", "13900000008"),
-                user("ivan", "13900000010"), user("kate", "13900000011"));
+                user("ivan", "13900000010"), user("kate", "13900000011"),
+                passwordOnlyUser("judy", "13800138000"),
+                // 暴力破解用例各用一个专用账户，计数与锁定不影响其他用例
+                passwordOnlyUser("liam", "13800138001"), passwordOnlyUser("mia", "13800138002"),
+                // 用户名恰好是 nora 的已验证号码
+                passwordOnlyUser("13800138003", null), passwordOnlyUser("nora", "13800138003")));
 
         HttpResponse<String> resp = http().send(HttpRequest.newBuilder(uri("/admin/realms"))
                         .header("Authorization", "Bearer " + adminToken())
@@ -593,6 +828,41 @@ class SecurityFixesIT {
 
         // 号码写接口默认只认 account-console 签发的令牌；给它开直授，才能像 it-app 一样用短信直授取令牌
         enableDirectAccessGrants(ACCOUNT_CONSOLE, token);
+
+        // 把「手机号 + 密码」的浏览器 / 直授流程绑到专用客户端，不影响其他用例的 realm 级流程
+        bindClientFlows(token, PHONE_CLIENT_ID, Map.of("browser", PHONE_BROWSER_FLOW, "direct_grant", PHONE_DIRECT_FLOW));
+        bindClientFlows(token, PHONE_DEFAULT_CLIENT_ID, Map.of("browser", PHONE_DEFAULT_BROWSER_FLOW));
+    }
+
+    /**
+     * 客户端认证流程覆盖用流程 ID 而不是别名，导入后按别名查出 ID 再写入。
+     *
+     * @param bindings 绑定名（{@code browser} / {@code direct_grant}）到流程别名
+     */
+    private static void bindClientFlows(String token, String clientId, Map<String, String> bindings) throws Exception {
+        Map<String, String> flowIds = new LinkedHashMap<>();
+        for (JsonNode flow : JSON.readTree(adminGet("/admin/realms/" + REALM + "/authentication/flows", token).body())) {
+            flowIds.put(flow.path("alias").asText(), flow.path("id").asText());
+        }
+
+        JsonNode clients = JSON.readTree(
+                adminGet("/admin/realms/" + REALM + "/clients?clientId=" + clientId, token).body());
+        assertThat(clients).as("realm 中应有客户端 %s", clientId).hasSize(1);
+        ObjectNode client = (ObjectNode) clients.get(0);
+        ObjectNode overrides = client.putObject("authenticationFlowBindingOverrides");
+        for (Map.Entry<String, String> binding : bindings.entrySet()) {
+            String flowId = flowIds.get(binding.getValue());
+            assertThat(flowId).as("应存在流程 %s", binding.getValue()).isNotNull();
+            overrides.put(binding.getKey(), flowId);
+        }
+        HttpResponse<String> resp = http().send(HttpRequest.newBuilder(
+                                uri("/admin/realms/" + REALM + "/clients/" + client.get("id").asText()))
+                        .header("Authorization", "Bearer " + token)
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(client.toString()))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(resp.statusCode()).as("绑定 %s 的认证流程: %s", clientId, resp.body()).isEqualTo(204);
     }
 
     private static void enableDirectAccessGrants(String clientId, String token) throws Exception {
@@ -737,6 +1007,19 @@ class SecurityFixesIT {
         return phoneGrant(CLIENT_ID, phone, code);
     }
 
+    /** 用户名 / 邮箱 / 手机号 + 密码的直授请求。 */
+    private static HttpResponse<String> passwordGrant(String clientId, String username, String password) throws Exception {
+        return http().send(HttpRequest.newBuilder(uri("/realms/" + REALM + "/protocol/openid-connect/token"))
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .POST(HttpRequest.BodyPublishers.ofString(form(Map.of(
+                                "grant_type", "password",
+                                "client_id", clientId,
+                                "username", username,
+                                "password", password))))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
     private static HttpResponse<String> phoneGrant(String clientId, String phone, String code) throws Exception {
         return http().send(HttpRequest.newBuilder(uri("/realms/" + REALM + "/protocol/openid-connect/token"))
                         .header("Content-Type", "application/x-www-form-urlencoded")
@@ -778,7 +1061,11 @@ class SecurityFixesIT {
         }
 
         HttpResponse<String> loginWithPassword(String username, String password) throws Exception {
-            String authUrl = "/realms/" + REALM + "/protocol/openid-connect/auth?client_id=" + CLIENT_ID
+            return loginWithPassword(CLIENT_ID, username, password);
+        }
+
+        HttpResponse<String> loginWithPassword(String clientId, String username, String password) throws Exception {
+            String authUrl = "/realms/" + REALM + "/protocol/openid-connect/auth?client_id=" + clientId
                     + "&response_type=code&scope=openid&redirect_uri="
                     + URLEncoder.encode(REDIRECT_URI, StandardCharsets.UTF_8);
             HttpResponse<String> loginPage = send(HttpRequest.newBuilder(uri(authUrl)).GET());

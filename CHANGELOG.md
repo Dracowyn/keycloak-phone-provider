@@ -4,6 +4,14 @@
 
 当前版本为 **2.3.0**，Keycloak 基线为 **26.8.2**。早期版本不补写未经确认的发布日期。
 
+## 未发布
+
+| 类别 | 变更 |
+|---|---|
+| 功能 | 密码登录支持「手机号 + 密码」：`Phone Or Password Login Form` 新增执行器配置 `phoneAsUsername`（`Allow phone number as username`），**默认关闭**，没有执行器配置或缺少该键都按关闭处理，升级后已有部署行为不变；需要时给 `auth-phone-password-login-form` 执行器新建配置并打开。开启后用户名 / 邮箱都找不到账户时，按唯一的已验证手机号查找账户并直接对它校验密码；直授新增 `direct-grant-validate-username-phone`，复制 `direct grant` 流程并把 `Username Validation` 换成它即可使用。查找顺序固定为用户名 / 邮箱优先；号码找到的账户，其用户名按用户名 / 邮箱查找须查回它自己，否则不按号码登录并打 WARN。号码路径的 `ATTEMPTED_USERNAME` 始终是用户输入，登录页与忘记密码页不会出现号码主人的用户名。 |
+| 安全 | 修复 `Phone Or Password Login Form` 在 Keycloak 26.8.2 上暴力破解计数从不生效：Keycloak 只把类别为 `password`、`otp`、`recovery-authn-codes` 的认证器失败计入暴力破解，本表单的类别原为 `phone`，用户名 + 错误密码一直不计数，锁定阈值形同虚设。现在 realm 开启暴力破解检测后，本表单的错误密码（用户名 / 邮箱与号码两条路径）计入对应账户，空密码与锁定期间的尝试不计；整个登录流程成功后计数清零，与 Keycloak 自带的用户名密码表单一致。短信验证码分支的计数方式不变，但它登录前会检查锁定：用户名 / 邮箱（开启 `phoneAsUsername` 后还有号码）输错密码达到阈值把账户锁定后，锁定期间该账户的短信验证码登录（本表单短信分支与 `Phone Credit Login Form`）也会被拒绝；以前本表单输错密码不计数，不会因此拦住短信登录。部署建议（只用暂时锁定、在登录表单前限流）见 [README](./README.md#浏览器手机号登录表单)。 |
+| 安全（行为变更） | `auth-phone-password-login-form` 的 reference category 由 `phone` 改为 `password`，密码分支登录成功时按 Keycloak 原生方式登记本次使用了 `password` 凭据。认证器选择与「换一种方式」不读这两个值，不受影响。会变化的地方：配置了 `Conditional - Level Of Authentication` 的流程，`password` 会归到本表单所在的级别，`kc_action=UPDATE_PASSWORD` 与删除密码凭据按该级别要求认证；`Condition - credential` 能识别出本次用了密码；账户控制台按流程中出现的类别决定显示哪些凭据类型，realm 自带流程已含 `password`，通常没有变化。 |
+
 ## 2.3.0 — 2026-11-23
 
 **升级前必读**：绑定、解绑接口只认白名单客户端（默认 `account-console`）签发的 Bearer 令牌；腾讯容灾票据与极验 v3 宕机放行默认关闭。调用方与配置需先按下表调整，详见 [API.md](./API.md#安全行为变更)。

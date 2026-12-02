@@ -271,9 +271,15 @@ spi-phone-provider-config-location-black-list=\u865a\u62df
 
 **前置条件：** 配套主题提供 `login-with-phone.ftl` 或适配后的 `login.ftl`；用户已有已验证手机号。表单短信从 `/sms/login-code` 获取，类型是 `LOGIN`，不能混用直授的 `authentication-code`。
 
-**步骤：** 复制 `browser`，在表单子流程中替换原 `Username Password Form`，按需求选择一个必需（Required）认证器：`Phone Credit Login Form`（`auth-phone-login-form`）只处理 `loginType=phone` 的手机号验证码登录；`Phone Or Password Login Form`（`auth-phone-password-login-form`）在 `loginType=phone` 时用手机号验证码，否则沿用用户名/密码验证。主题应提交 `areaCode`、`phoneNumber`、`smsCode` 及正确的 `loginType`。通过绑定流程（Bind flow）绑定浏览器流程（Browser flow）；也可在客户端（Clients）> `<client-id>` > 高级（Advanced）> 认证流程覆盖（Authentication flow overrides）中选择浏览器流程（Browser Flow）。
+**步骤：** 复制 `browser`，在表单子流程中替换原 `Username Password Form`，按需求选择一个必需（Required）认证器：`Phone Credit Login Form`（`auth-phone-login-form`）只处理 `loginType=phone` 的手机号验证码登录；`Phone Or Password Login Form`（`auth-phone-password-login-form`）在 `loginType=phone` 时用手机号验证码，否则校验账号 + 密码：账号默认只认用户名 / 邮箱，开启下文的 `phoneAsUsername` 后也可以填已验证手机号。主题应提交 `areaCode`、`phoneNumber`、`smsCode` 及正确的 `loginType`。通过绑定流程（Bind flow）绑定浏览器流程（Browser flow）；也可在客户端（Clients）> `<client-id>` > 高级（Advanced）> 认证流程覆盖（Authentication flow overrides）中选择浏览器流程（Browser Flow）。
 
 **失败表现：** 未找到已验证号码用户、缺验证码或代码不匹配时返回表单错误；禁用用户或被暴力破解保护临时禁用的用户不能通过。`Phone Credit Login Form` 不收到 `loginType=phone` 会标记尝试但不认证；缺少对应 FTL 模板会导致页面无法正常渲染。它们是浏览器表单，不是给 token 端点替换参数的开关。
+
+**手机号作为账号（`phoneAsUsername`）：** `Phone Or Password Login Form` 的执行器配置新增 `Allow phone number as username`（键 `phoneAsUsername`），**默认关闭**：执行器没有配置或配置里缺少该键都按关闭处理，需要时在流程中给该执行器新建配置并打开。开启后，非手机号验证码分支先按 Keycloak 原有逻辑用用户名 / 邮箱校验；两者都找不到账户时，才把账号输入解析成号码，按唯一的已验证手机号找到账户，直接对该账户校验密码。realm 开启暴力破解检测后，锁定与失败计数覆盖用户名 / 邮箱和号码两条路径，计在同一个账户上，空密码与锁定期间的尝试不计，登录成功后清零。账户因此被锁定后，锁定期间短信验证码登录也会被拒绝：本表单的短信分支与 `Phone Credit Login Form` 登录前都检查锁定，暂时锁定按临时禁用、永久锁定按账户禁用处理。禁用账户、记住我、事件记录与错误文案沿用 Keycloak；号码找不到账户时提示与未知用户名一致；登录页与忘记密码页只回显用户输入的号码，不出现号码主人的用户名。**用户名 / 邮箱优先**：输入恰好是某个账户的用户名时，登录的是那个账户，不是号码的主人（见[已知限制](#已知限制)）。直授不读这个配置，需要把直授流程的 `Username Validation` 换成 `direct-grant-validate-username-phone`，见下节。
+
+号码写法：去掉首尾空白后，全数字按默认区号（`defaultAreacode`，默认 86）；或以 `+` 开头写成 `+<区号> <号码>` / `+<区号>-<号码>`，区号与号码之间恰好一个空格或连字符。邮箱、字母、多个分隔符、`86 138…` 这类不带 `+` 的写法都不是号码。解析出的区号与号码还要通过号码校验；`areaLocked` 为真时只接受默认区号。号码找到的账户，其用户名按用户名 / 邮箱查找必须查回它自己；查到别的账户（如用户名恰好是另一个账户的邮箱）或多个账户时不按号码登录，日志打 WARN，只记号码尾号与账户 ID。关闭 `phoneAsUsername` 后恢复只认用户名 / 邮箱。
+
+**暴力破解检测的部署建议：** 本表单的错误密码会计数，知道某人用户名、邮箱或（开启 `phoneAsUsername` 时）已验证号码的人就能故意输错密码把对方锁住，锁定期间对方连短信验证码也登不进来。开启暴力破解检测时，在 realm 设置（Realm settings）> 安全防御（Security defenses）> 暴力破解检测（Brute force detection）把暴力破解模式（Brute Force Mode）设为暂时锁定（Lockout temporarily），不要用永久锁定（Lockout permanently）或先暂时锁定、之后永久锁定（Lockout permanently after temporary lockout）：永久锁定会禁用账户，要等管理员手动启用，用户无法自助恢复。同时在反向代理或网关上按来源 IP 给登录表单的提交（`/realms/<realm>/login-actions/authenticate`）限流；直授流程启用了 `direct-grant-validate-username-phone` 时，token 端点（`/realms/<realm>/protocol/openid-connect/token`）同样限流。
 
 ### 直授手机号登录
 
@@ -282,6 +288,8 @@ spi-phone-provider-config-location-black-list=\u865a\u62df
 **步骤：** 复制 `direct grant`，删除或禁用副本中原用户名、密码等不需要的执行器，依次添加 `Provide phone number`（`phone-number-authenticator`）与 `Provide verification code`（`verification-code-authenticator`），均设为必需（Required）。通过绑定流程（Bind flow）选择直接授权流程（Direct grant flow）；或在客户端（Clients）> `<client-id>` > 高级（Advanced）> 认证流程覆盖（Authentication flow overrides）选择直接授权流程（Direct Grant Flow）。向 OIDC token 端点发送 form 参数 `grant_type=password`、`client_id`、`areaCode`、`phoneNumber`、`smsCode`，机密客户端另需客户端认证。
 
 **失败表现：** 手机号、用户或验证码不通过时，认证器返回 OAuth `invalid_grant`，不是短信 REST 的 `ApiError`；验证码按 `OTP` 校验并在成功时消费。未启用直授、未绑定正确流程或尚有必需操作时也不能取得 token。执行器显示的 `Verification Code Max Age` 未被当前校验逻辑读取，有效期以短信发送与持久化记录为准。
+
+**用户名 / 邮箱 / 手机号 + 密码：** 复制内置 `direct grant`，把 `Username Validation`（`direct-grant-validate-username`）换成 `Username, Email or Phone Validation`（`direct-grant-validate-username-phone`），保留原有的密码执行器，再按上一节绑定为直授流程。账号仍用 `username` 参数提交：用户名 / 邮箱优先，都找不到时才按唯一的已验证手机号查找账户。号码写成纯数字（按默认区号）或 `+<区号> <号码>` / `+<区号>-<号码>`。找不到账户时响应与未知用户名完全一致（`invalid_grant`）。号码找到的账户同样要满足上节的用户名回查规则；暴力破解计数由 Keycloak 自带的密码执行器负责。
 
 ### Everybody 自动开户
 
@@ -443,6 +451,7 @@ Release 附件取 `target/providers/` 的六个 provider jar，并标清可选�
 | 小时发送上限 | 不是严格的“每号码每类型每小时最多 3 次”硬配额，验证成功也会清空计数；准确边界见 [API.md](./API.md#频控与验证码生命周期) |
 | 跨来源前端与 reCAPTCHA | 跨域部署需在真实代理与浏览器 Cookie 策略下验收 CORS；reCAPTCHA 的 siteKey 需由前端自行提供 |
 | 配置键命名 | 阿里云动态键与极验 `fallback_on_error` 保留原始写法，暂无 kebab-case 别名，见[配置命名例外](#配置命名例外) |
+| 手机号作为账号 | 用户名 / 邮箱优先于号码：有人把自己的用户名设成别人的已验证号码时，号码主人不能再用「号码 + 密码」登录，只能改用用户名、邮箱或短信验证码。这是拒绝服务，不会登进号码主人的账户 |
 
 ## 致谢
 
