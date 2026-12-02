@@ -429,13 +429,12 @@ curl -X POST '<base-url>/realms/<realm>/protocol/openid-connect/token' \
 
 ### 发版约定
 
-发布时同步各模块版本与 CHANGELOG，完成构建和验证后，为发布提交创建附注标签 `vX.Y.Z`，将提交和标签推送到 `github`、`码云`、`云效`，并在 GitHub Release 附上本次构建的 provider jar。以下为发布人员操作示意，不是部署步骤：
+发布时同步各模块版本与 CHANGELOG，完成构建和验证后，为发布提交创建附注标签 `vX.Y.Z`，将提交和标签推送到 `github`、`码云`，并在 GitHub Release 附上本次构建的 provider jar。以下为发布人员操作示意，不是部署步骤：
 
 ```bash
 git tag -a vX.Y.Z -m 'vX.Y.Z: <本次变更说明>'
 git push github <发布分支> vX.Y.Z
 git push 码云 <发布分支> vX.Y.Z
-git push 云效 <发布分支> vX.Y.Z
 ```
 
 Release 附件取 `target/providers/` 的六个 provider jar，并标清可选模块与 dummy 的测试用途；集成测试模块不作为 provider 发布。
