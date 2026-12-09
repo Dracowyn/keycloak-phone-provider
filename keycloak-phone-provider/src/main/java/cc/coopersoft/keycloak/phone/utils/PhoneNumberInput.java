@@ -1,6 +1,8 @@
 package cc.coopersoft.keycloak.phone.utils;
 
+import cc.coopersoft.keycloak.phone.providers.spi.ConfigService;
 import jakarta.ws.rs.core.MultivaluedMap;
+import org.keycloak.models.KeycloakSession;
 
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -15,6 +17,10 @@ import java.util.regex.Pattern;
  * <p>
  * 只用于请求输入。从用户属性、凭据读出的已存号码仍走 {@link PhoneNumber} 原有构造器：
  * 已存数据不合规时不能让 MFA、登录直接失败。
+ * <p>
+ * 表单接口（注册、手机号登录、重置凭据、短信 MFA 首次配置、表单格式的发码接口）在区号缺失或去掉首尾空白
+ * 后为空时，用配置的默认区号补上再校验；区号有值但不合格时不替换，照旧拒绝。JSON 接口不在此列，
+ * 必须显式带区号。
  * <p>
  * 规范化后区号至多 {@value #MAX_AREA_CODE_DIGITS} 位、号码至多 {@value #MAX_E164_DIGITS} 位，
  * 不会超过验证码表 {@code AREA_CODE VARCHAR(4)}、{@code PHONE_NUMBER VARCHAR(20)} 的列宽，
@@ -80,23 +86,62 @@ public final class PhoneNumberInput {
     }
 
     /**
-     * 从表单读出号码（兼容旧字段名）并校验、规范化。
+     * 按表单读出号码（兼容旧字段名），区号按 {@code areaCode}、旧字段 {@code area_code}、默认区号的顺序取。
+     * <p>
+     * 每个来源都要去掉首尾空白后非空才采用，采用的区号原样保留（不 strip，交给规范化拒绝非法值）：
+     * {@code areaCode} 为空白而 {@code area_code} 有值时不会误用默认区号；区号有值但不合格
+     * （如 {@code abc}、{@code 9999}）时也不会被默认值掩盖。
      *
+     * @param formData        请求表单
+     * @param defaultAreaCode 默认区号；为 {@code null} 时不补
+     * @return 原样读出的号码（可能已补上默认区号）
+     */
+    static PhoneNumber readForm(MultivaluedMap<String, String> formData, String defaultAreaCode) {
+        PhoneNumber raw = new PhoneNumber(formData);
+        String areaCode = raw.getAreaCode();
+        if (!hasText(areaCode)) {
+            String legacyAreaCode = formData.getFirst(PhoneConstants.LEGACY_FIELD_AREA_CODE);
+            areaCode = hasText(legacyAreaCode) ? legacyAreaCode : defaultAreaCode;
+        }
+        return areaCode == null ? raw : new PhoneNumber(areaCode, raw.getPhoneNumber());
+    }
+
+    /**
+     * 从表单读出号码（兼容旧字段名），区号缺失或去掉首尾空白后为空时用配置的默认区号补上。
+     *
+     * @param session  Keycloak 会话，用于取配置
+     * @param formData 请求表单
+     * @return 原样读出的号码（可能已补上默认区号）
+     */
+    public static PhoneNumber readForm(KeycloakSession session, MultivaluedMap<String, String> formData) {
+        ConfigService config = session.getProvider(ConfigService.class);
+        return readForm(formData, config == null ? null : String.valueOf(config.defaultAreaCode));
+    }
+
+    /**
+     * 从表单读出号码（兼容旧字段名），缺区号时按默认区号补上，再校验、规范化。
+     *
+     * @param session  Keycloak 会话，用于取配置
      * @param formData 请求表单
      * @return 规范化后的号码；缺失或不合格时为空
      */
-    public static Optional<PhoneNumber> fromForm(MultivaluedMap<String, String> formData) {
-        return normalize(new PhoneNumber(formData));
+    public static Optional<PhoneNumber> fromForm(KeycloakSession session, MultivaluedMap<String, String> formData) {
+        return normalize(readForm(session, formData));
     }
 
     /**
      * 表单号码：缺失或不合格时返回空号码（{@link PhoneNumber#isEmpty()} 为真），供原本只判断缺失的认证器沿用同一分支拒绝。
      *
+     * @param session  Keycloak 会话，用于取配置
      * @param formData 请求表单
      * @return 规范化后的号码，或空号码
      */
-    public static PhoneNumber fromFormOrEmpty(MultivaluedMap<String, String> formData) {
-        return fromForm(formData).orElseGet(() -> new PhoneNumber(null, null));
+    public static PhoneNumber fromFormOrEmpty(KeycloakSession session, MultivaluedMap<String, String> formData) {
+        return fromForm(session, formData).orElseGet(() -> new PhoneNumber(null, null));
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.strip().isEmpty();
     }
 
     private static String normalizeAreaCode(String areaCode) {

@@ -125,7 +125,7 @@ final class PhoneLoginFormSupport {
 
         KeycloakSession session = context.getSession();
 
-        PhoneNumber rawPhoneNumber = new PhoneNumber(formData);
+        PhoneNumber rawPhoneNumber = PhoneNumberInput.readForm(session, formData);
         if (rawPhoneNumber.isEmpty()) {
             context.challenge(challenge(context, template, PhoneConstants.MISSING_PHONE_NUMBER, formData));
             return;

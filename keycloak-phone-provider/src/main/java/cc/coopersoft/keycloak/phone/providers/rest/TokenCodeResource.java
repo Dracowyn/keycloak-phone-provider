@@ -111,7 +111,7 @@ public class TokenCodeResource {
             for (Map.Entry<String, JsonNode> node : jsonObject.properties()) {
                 formData.addAll(node.getKey(), node.getValue().asText());
             }
-            return this.sendTokenCode(formData);
+            return this.sendTokenCode(new PhoneNumber(formData), formData);
         } catch (IOException e) {
             logger.error("解析JSON请求体失败", e);
             return ResponseBuilder.error(ErrorCode.INVALID_REQUEST);
@@ -129,8 +129,17 @@ public class TokenCodeResource {
     @Produces(APPLICATION_JSON)
     @Consumes(APPLICATION_FORM_URLENCODED)
     public Response sendTokenCode(MultivaluedMap<String, String> formData) {
-        PhoneNumber rawPhoneNumber = new PhoneNumber(formData);
+        return sendTokenCode(PhoneNumberInput.readForm(session, formData), formData);
+    }
 
+    /**
+     * 发送TokenCode：入口已按各自格式读出原始号码，这里只做校验与发送。
+     *
+     * @param rawPhoneNumber 按请求格式原样读出的号码
+     * @param formData       表单数据
+     * @return 响应
+     */
+    private Response sendTokenCode(PhoneNumber rawPhoneNumber, MultivaluedMap<String, String> formData) {
         // 验证手机号
         if (rawPhoneNumber.isEmpty()) {
             return ResponseBuilder.error(ErrorCode.PHONE_NUMBER_REQUIRED);

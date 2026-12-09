@@ -137,7 +137,7 @@ public class RegistrationPhoneNumberOrEmail implements FormAction, FormActionFac
                                            List<FormMessage> errors, KeycloakSession session, String eventError) {
         // 使用手机号注册
         formData.remove(PhoneConstants.FIELD_EMAIL);
-        PhoneNumber rawPhoneNumber = new PhoneNumber(formData);
+        PhoneNumber rawPhoneNumber = PhoneNumberInput.readForm(session, formData);
         context.getEvent().detail(PhoneConstants.FIELD_PHONE_NUMBER, rawPhoneNumber.getFullPhoneNumber());
         if (rawPhoneNumber.isEmpty()) {
             errors.add(new FormMessage(PhoneConstants.FIELD_PHONE_NUMBER, PhoneConstants.MISSING_PHONE_NUMBER));
@@ -276,7 +276,7 @@ public class RegistrationPhoneNumberOrEmail implements FormAction, FormActionFac
     private void handlePhoneRegistrationSuccess(FormContext context, UserModel user,
                                                 MultivaluedMap<String, String> formData) {
         // validate 阶段已校验过号码，这里取同一个规范化结果
-        PhoneNumber phoneNumber = PhoneNumberInput.fromForm(formData)
+        PhoneNumber phoneNumber = PhoneNumberInput.fromForm(context.getSession(), formData)
                 .orElseThrow(() -> new IllegalStateException("注册号码未通过校验却进入了 success 阶段"));
 
         // 设置电子邮箱（如果有）

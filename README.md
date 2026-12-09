@@ -113,7 +113,7 @@ spi-message-sender-service-aliyun-DEFAULT_SIGNNAME=<短信签名>
 | 推荐路径 | 在 `spi-phone-provider-config-areacode-config` 中指定已部署文件的绝对路径，并保证进程可读 |
 | 内容 | JSON 数组，每项包含数字 `areaCode`、字符串 `countryCode`、语言到名称的对象 `name` |
 | 未就位 | 文件无法读取或解析时，区号许可检查不通过；所有发送都无法成功，通过前置参数与人机检查的请求返回 `403 AREA_NOT_SUPPORTED`；`GET /sms` 返回 `500 INTERNAL_ERROR` |
-| 默认区号 | 只是对前端提供的配置，不会为缺少 `areaCode` 的请求自动补值 |
+| 默认区号 | 返回给前端的配置；自 2.4.1 起，表单提交（注册、手机号登录、重置凭据、短信 MFA 首次配置、直授及 form 格式的发码请求）缺少区号或区号为空白时，服务端按它补上。区号有值但不合格时照旧拒绝；JSON 请求不补，必须带 `areaCode` |
 
 ## 配置参考
 

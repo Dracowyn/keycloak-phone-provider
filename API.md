@@ -128,7 +128,7 @@ curl '<base-url>/realms/<realm>/sms'
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `tokenExpires` | 整数 | 配置的短信验证码有效期，秒；默认 300 |
-| `defaultAreaCode` | 字符串 | 默认区号，默认 `"86"`；不是请求省略区号时的服务端补值 |
+| `defaultAreaCode` | 字符串 | 默认区号，默认 `"86"`；自 2.4.1 起也是 form 请求省略区号时的服务端补值，JSON 请求不补 |
 | `areaLocked` | 布尔值 | 前端区号锁定配置，默认 `false`；发送端仍检查实际区号是否在列表中 |
 | `allowUnset` | 布尔值 | 是否允许解绑，默认 `true`；解绑还需满足已验证邮箱条件 |
 | `areaCodeList` | 数组 | 每项包含数字 `areaCode`、字符串 `countryCode`、语言到名称的对象 `name` |
@@ -143,7 +143,7 @@ curl '<base-url>/realms/<realm>/sms'
 
 | 参数 | 是否必填 | 说明 |
 | --- | --- | --- |
-| `areaCode` | 是 | 1–4 位纯数字区号，且须在已加载的许可列表中；兼容 `area_code` |
+| `areaCode` | JSON 必填；form 可省略 | 区号，格式见下方「号码格式」，且须在已加载的许可列表中；兼容 `area_code`。自 2.4.1 起 form 请求省略或留空时按默认区号（`defaultAreaCode`）补上，有值但不合格时不替换 |
 | `phoneNumber` | 是 | 非空手机号字符串，不附区号；兼容 `phone_number`；当前资源没有通用的手机号长度或全数字格式校验 |
 | `client_id` | 否 | 可信后端可与 `client_secret` 一起提交，详见[认证方式](#认证方式) |
 | `client_secret` | 否 | 与客户端匹配的密钥，只能保存在可信后端 |
@@ -257,7 +257,7 @@ form 示例的占位值必须做 URL 编码；使用 `curl --data-urlencode` 可
 | HTTP | 错误码 | 触发条件 |
 | --- | --- | --- |
 | 400 | `INVALID_REQUEST` | JSON 解析抛出 `IOException`，例如 JSON 语法错误 |
-| 400 | `PHONE_NUMBER_REQUIRED` | 区号或号码为空 |
+| 400 | `PHONE_NUMBER_REQUIRED` | 号码为空，或 JSON 请求的区号为空（form 请求缺区号时按默认区号补，不报此错） |
 | 400 | `CAPTCHA_REQUIRED` | 当前人机验证实现返回不通过，且未通过可信客户端密钥检查；缺参数与校验失败均使用此码，不返回 `CAPTCHA_INVALID` |
 | 400 | `PHONE_NUMBER_INVALID` | 区号或号码格式不合格，规则见下方「号码格式」；先于人机验证检查，写错号码不消耗验证票据 |
 | 403 | `AREA_NOT_SUPPORTED` | 区号不在许可列表内，或区号列表未成功加载 |
@@ -551,7 +551,7 @@ GET <base-url>/realms/<realm>/recaptcha/code
 | `grant_type` | 是 | `password` |
 | `client_id` | 是 | `<client-id>` |
 | `client_secret` | 机密客户端需要 | `<client-secret>`；公共客户端省略此项 |
-| `areaCode` | 是 | 区号；读取号码时兼容 `area_code` |
+| `areaCode` | 否 | 区号；读取号码时兼容 `area_code`。自 2.4.1 起省略或留空时按默认区号（`defaultAreaCode`）补上 |
 | `phoneNumber` | 是 | 手机号；读取号码时兼容 `phone_number` |
 | `smsCode` | 是 | `OTP` 短信验证码，不能写 `code` |
 

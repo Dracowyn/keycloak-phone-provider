@@ -40,7 +40,7 @@ public class ResetCredentialWithPhone extends ResetCredentialChooseUser {
      * 请求里的号码，已校验并规范化；缺失或格式不合格时返回空号码。
      */
     protected PhoneNumber getPhoneNumber(AuthenticationFlowContext context){
-        return PhoneNumberInput.fromFormOrEmpty(context.getHttpRequest().getDecodedFormParameters());
+        return PhoneNumberInput.fromFormOrEmpty(context.getSession(), context.getHttpRequest().getDecodedFormParameters());
     }
 
     @Override
@@ -58,7 +58,7 @@ public class ResetCredentialWithPhone extends ResetCredentialChooseUser {
         EventBuilder event = context.getEvent();
         MultivaluedMap<String, String> formData = context.getHttpRequest().getDecodedFormParameters();
         String username = formData.getFirst("username");
-        PhoneNumber rawPhoneNumber = new PhoneNumber(formData);
+        PhoneNumber rawPhoneNumber = PhoneNumberInput.readForm(context.getSession(), formData);
 
         if ((username == null || username.isEmpty()) && rawPhoneNumber.isEmpty()) {
             event.error(Errors.USERNAME_MISSING);

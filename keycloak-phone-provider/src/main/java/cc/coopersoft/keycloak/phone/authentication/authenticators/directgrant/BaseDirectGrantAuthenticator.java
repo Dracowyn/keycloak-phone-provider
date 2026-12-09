@@ -72,7 +72,7 @@ public abstract class BaseDirectGrantAuthenticator implements Authenticator {
      * 返回 {@code invalid_grant}，与缺失时的响应一致。
      */
     protected PhoneNumber getPhoneNumber(AuthenticationFlowContext context){
-        return PhoneNumberInput.fromFormOrEmpty(context.getHttpRequest().getDecodedFormParameters());
+        return PhoneNumberInput.fromFormOrEmpty(context.getSession(), context.getHttpRequest().getDecodedFormParameters());
     }
 
     protected String getAuthenticationCode(AuthenticationFlowContext context){

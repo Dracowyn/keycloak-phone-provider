@@ -40,7 +40,8 @@ public class ConfigSmsOtpRequiredAction implements RequiredActionProvider {
     public void processAction(RequiredActionContext context) {
         TokenCodeService tokenCodeService = context.getSession().getProvider(TokenCodeService.class);
         UserModel user = context.getUser();
-        PhoneNumber rawPhoneNumber = new PhoneNumber(context.getHttpRequest().getDecodedFormParameters());
+        PhoneNumber rawPhoneNumber = PhoneNumberInput.readForm(context.getSession(),
+                context.getHttpRequest().getDecodedFormParameters());
         String code = context.getHttpRequest().getDecodedFormParameters().getFirst(PhoneConstants.FIELD_VERIFICATION_CODE);
         if (rawPhoneNumber.isEmpty() || StringUtils.isBlank(code)) {
             challengeWithError(context, rawPhoneNumber, ERROR_CODE_MISMATCH);

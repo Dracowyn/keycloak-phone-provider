@@ -116,7 +116,7 @@ public class RegistrationPhoneAsUserNameCreation implements FormActionFactory, F
         List<FormMessage> errors = new ArrayList<>();
         context.getEvent().detail(Details.REGISTER_METHOD, "form");
 
-        PhoneNumber rawPhoneNumber = new PhoneNumber(formData);
+        PhoneNumber rawPhoneNumber = PhoneNumberInput.readForm(context.getSession(), formData);
         context.getEvent().detail(Details.USERNAME, rawPhoneNumber.getPhoneNumber());
 
         if (rawPhoneNumber.isEmpty()) {
@@ -159,7 +159,7 @@ public class RegistrationPhoneAsUserNameCreation implements FormActionFactory, F
         MultivaluedMap<String, String> formData = context.getHttpRequest().getDecodedFormParameters();
 
         // validate 阶段已校验过号码，用规范化后的纯数字号码，不用原样提交的值
-        String username = PhoneNumberInput.fromForm(formData).map(PhoneNumber::getPhoneNumber)
+        String username = PhoneNumberInput.fromForm(context.getSession(), formData).map(PhoneNumber::getPhoneNumber)
                 .orElseThrow(() -> new IllegalStateException("注册号码未通过校验却进入了 success 阶段"));
 
         context.getEvent().detail(Details.USERNAME, username)
