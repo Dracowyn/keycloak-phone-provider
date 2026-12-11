@@ -18,7 +18,7 @@
 
 上游：[cooperlyt/keycloak-phone-provider](https://github.com/cooperlyt/keycloak-phone-provider)。本项目基于上游 [`10.0.2` 分支](https://github.com/cooperlyt/keycloak-phone-provider/tree/10.0.2)二次开发；该历史基线是 **Keycloak 10.0.2**，不是 11.0.3。上游后续提交 `af83e7e` 才升级到 11.0.3，本项目继续适配至 Keycloak 26。
 
-配套前端：[Dracowyn/keycloak-phone-provider-frontend](https://gitee.com/Dracowyn/keycloak-phone-provider-frontend)。登录主题 `phone` 由前端项目单独提供和安装，**本仓库的生产模块不附带 FTL 模板**；集成测试的 `phone-it` 主题只用于测试。上游 Android 示例已迁移至 [KeycloakPhoneClient](https://github.com/cooperlyt/KeycloakPhoneClient)，其历史调用需要按 [API.md](./API.md#前端迁移步骤)核对后使用。
+配套前端：keycloak-phone-provider-frontend（[GitHub](https://github.com/Dracowyn/keycloak-phone-provider-frontend) · [Gitee](https://gitee.com/Dracowyn/keycloak-phone-provider-frontend)），基于 Keycloakify 11 的最小实现，1.0.0 对应本插件 2.4.x。登录主题 `phone` 由前端项目单独提供和安装，**本仓库的生产模块不附带 FTL 模板**；集成测试的 `phone-it` 主题只用于测试。上游 Android 示例已迁移至 [KeycloakPhoneClient](https://github.com/cooperlyt/KeycloakPhoneClient)，其历史调用需要按 [API.md](./API.md#前端迁移步骤)核对后使用。
 
 ### 已支持
 
@@ -84,7 +84,7 @@ cp keycloak-phone-provider/areacodes/areacode.json "$KEYCLOAK_HOME/conf/areacode
 "$KEYCLOAK_HOME/bin/kc.sh" build
 ```
 
-部署前端项目提供的 `phone` 主题后，在 realm 设置（Realm settings）> 主题（Themes）> 登录主题（Login theme）选择 `phone`。不要把生产主题与测试主题 `phone-it` 混用。
+在前端项目中执行 `yarn build-keycloak-theme`，将产物 `dist_keycloak/keycloak-theme-phone-kc-26.jar` 一并复制到 `$KEYCLOAK_HOME/providers/` 后再执行 `kc.sh build`，然后在 realm 设置（Realm settings）> 主题（Themes）> 登录主题（Login theme）选择 `phone`。前端支持极验 v3/v4 与腾讯云验证码，不支持 reCAPTCHA；页面与限制见前端 README。不要把生产主题与测试主题 `phone-it` 混用。
 
 ### 最小插件配置
 
