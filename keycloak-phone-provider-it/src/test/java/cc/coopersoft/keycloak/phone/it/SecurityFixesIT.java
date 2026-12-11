@@ -53,6 +53,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   验证码被成功消费后可以立即重发。</li>
  *   <li>手机号 + 密码登录：执行器没有配置时不开启，用户名优先，失败不泄露号码主人的用户名，
  *   暴力破解计数覆盖用户名与号码两条路径。</li>
+ *   <li>开启 passkeys 后手机号登录页渲染 WebAuthn conditional UI，passkey 提交失败与短信分支错误重绘都保留；
+ *   忘记密码流程选中的用户不会带到登录页；关闭 passkeys 时行为不变。</li>
  * </ul>
  */
 class SecurityFixesIT {
@@ -77,10 +79,13 @@ class SecurityFixesIT {
     /** 号码写接口默认白名单里唯一的客户端：Keycloak 自带的账户中心。 */
     private static final String ACCOUNT_CONSOLE = "account-console";
     private static final String REDIRECT_URI = "http://localhost/cb";
+    /** passkey 用例的专属号码，不与共享账户共用，避免暴力破解计数相互影响。 */
+    private static final String PASSKEY_PHONE = "19900000001";
     private static final String COOKIE_NAME = "SMS_OTP_ANSWERED";
     private static final Pattern CODE_IN_LOG = Pattern.compile(">>>\\s*([0-9]{4,8})");
     private static final Pattern FORM_ACTION = Pattern.compile("<form[^>]*action=\"([^\"]+)\"");
     private static final Pattern RESET_LINK = Pattern.compile("href=\"([^\"]*reset-credentials[^\"]*)\"");
+    private static final Pattern TAB_ID = Pattern.compile("[?&]tab_id=([^&]+)");
     private static final Pattern AUTH_CODE = Pattern.compile("[?&]code=([^&#]+)");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String EVIL_ORIGIN = "https://evil.example";
@@ -290,6 +295,125 @@ class SecurityFixesIT {
 
         HttpResponse<String> phoneOwner = new Browser().loginWithPassword(PHONE_CLIENT_ID, number, "nora-pass");
         assertThat(phoneOwner.statusCode()).as("号码主人的密码不应生效: %s", describe(phoneOwner)).isEqualTo(200);
+    }
+
+    // ---------- passkey ----------
+
+    @Test
+    @DisplayName("passkeys：手机号登录页渲染 conditional UI，号码 + 错误密码重绘后仍在")
+    void phoneLoginFormRendersPasskeyConditionalUi() throws Exception {
+        boolean original = passkeysEnabled();
+        try {
+            setPasskeysEnabled(true);
+            Browser browser = new Browser();
+            HttpResponse<String> loginPage = browser.openLoginPage(PHONE_CLIENT_ID);
+            assertThat(loginPage.statusCode()).as("登录页: %s", describe(loginPage)).isEqualTo(200);
+            assertHasPasskeyConditionalUi(loginPage.body());
+
+            // 号码分支在重绘错误页时还没有确定用户，conditional UI 应该保留
+            HttpResponse<String> failed = browser.submitForm(loginPage.body(),
+                    Map.of("username", PASSKEY_PHONE, "password", "wrong-pass"));
+            assertThat(failed.statusCode()).as("错误密码应停留在登录页: %s", describe(failed)).isEqualTo(200);
+            assertHasPasskeyConditionalUi(failed.body());
+        } finally {
+            setPasskeysEnabled(original);
+        }
+    }
+
+    @Test
+    @DisplayName("passkeys：伪造的 passkey 错误提交重绘带错误提示的登录页，不是 500，也没有登录成功")
+    void passkeyErrorSubmissionRedrawsLoginForm() throws Exception {
+        boolean original = passkeysEnabled();
+        try {
+            setPasskeysEnabled(true);
+            Browser browser = new Browser();
+            HttpResponse<String> loginPage = browser.openLoginPage(PHONE_CLIENT_ID);
+            assertThat(loginPage.statusCode()).as("登录页: %s", describe(loginPage)).isEqualTo(200);
+
+            // 页面上的 passkey 表单失败时会把隐藏字段连同 error 一起 POST 回来
+            HttpResponse<String> failed = browser.submitForm(loginPage.body(), Map.of(
+                    "clientDataJSON", "",
+                    "authenticatorData", "",
+                    "signature", "",
+                    "credentialId", "",
+                    "userHandle", "",
+                    "error", "NotAllowedError"));
+            assertThat(failed.statusCode()).as("passkey 错误提交应重绘登录页: %s", describe(failed)).isEqualTo(200);
+            assertHasPasskeyConditionalUi(failed.body());
+            assertThat(failed.body()).as("应显示 passkey 错误提示")
+                    .contains("kc-feedback-text")
+                    .contains("Passkey operation was not allowed");
+        } finally {
+            setPasskeysEnabled(original);
+        }
+    }
+
+    @Test
+    @DisplayName("passkeys 关闭时登录页不渲染 conditional UI")
+    void passkeysDisabledDoesNotRenderConditionalUi() throws Exception {
+        boolean original = passkeysEnabled();
+        try {
+            setPasskeysEnabled(false);
+            HttpResponse<String> page = new Browser().openLoginPage(PHONE_CLIENT_ID);
+            assertThat(page.statusCode()).as("登录页: %s", describe(page)).isEqualTo(200);
+            assertNoPasskeyConditionalUi(page.body());
+        } finally {
+            setPasskeysEnabled(original);
+        }
+    }
+
+    @Test
+    @DisplayName("passkeys：短信登录缺验证码重绘的登录页仍带 conditional UI")
+    void smsLoginErrorKeepsPasskeyConditionalUi() throws Exception {
+        boolean original = passkeysEnabled();
+        try {
+            setPasskeysEnabled(true);
+            Browser browser = new Browser();
+            HttpResponse<String> loginPage = browser.openLoginPage(PHONE_CLIENT_ID);
+            assertThat(loginPage.statusCode()).as("登录页: %s", describe(loginPage)).isEqualTo(200);
+
+            // 短信登录分支：号码合法但没有验证码，应重绘登录页
+            HttpResponse<String> redrawn = browser.submitForm(loginPage.body(), Map.of(
+                    "loginType", "phone",
+                    "phoneNumber", PASSKEY_PHONE));
+            assertThat(redrawn.statusCode()).as("缺验证码应重绘登录页: %s", describe(redrawn)).isEqualTo(200);
+            assertHasPasskeyConditionalUi(redrawn.body());
+        } finally {
+            setPasskeysEnabled(original);
+        }
+    }
+
+    @Test
+    @DisplayName("passkeys：忘记密码页选中的用户不能带到登录页，登录页仍按未识别用户渲染 conditional UI")
+    void resetPasswordUserIsNotRenderedOnLoginPage() throws Exception {
+        boolean original = passkeysEnabled();
+        try {
+            setPasskeysEnabled(true);
+            Browser browser = new Browser();
+            HttpResponse<String> loginPage = browser.openLoginPage(PHONE_CLIENT_ID);
+            Matcher reset = RESET_LINK.matcher(loginPage.body());
+            assertThat(reset.find()).as("登录页应包含忘记密码链接: %s", describe(loginPage)).isTrue();
+            String resetUrl = reset.group(1).replace("&amp;", "&");
+            Matcher tab = TAB_ID.matcher(resetUrl);
+            assertThat(tab.find()).as("忘记密码链接应带 tab_id: %s", resetUrl).isTrue();
+
+            HttpResponse<String> resetPage = browser.get(resetUrl);
+            assertThat(resetPage.statusCode()).as("忘记密码页: %s", describe(resetPage)).isEqualTo(200);
+            HttpResponse<String> submitted = browser.submitForm(resetPage.body(), Map.of("username", "olivia"));
+            assertThat(submitted.statusCode()).as("提交忘记密码: %s", describe(submitted)).isEqualTo(200);
+
+            // 用同一个 tab_id 重新进入浏览器流程，等同于从忘记密码流程返回登录页
+            HttpResponse<String> backToLogin = browser.get("/realms/" + REALM + "/login-actions/authenticate?client_id="
+                    + PHONE_CLIENT_ID + "&tab_id=" + tab.group(1));
+            assertThat(backToLogin.statusCode()).as("返回登录页: %s", describe(backToLogin)).isEqualTo(200);
+            assertHasPasskeyConditionalUi(backToLogin.body());
+            assertThat(backToLogin.body()).as("不能按忘记密码页选中的用户渲染 passkey")
+                    .doesNotContain("isUserIdentified : true")
+                    .doesNotContain("isUserIdentified: true")
+                    .doesNotContain("\"isUserIdentified\":true");
+        } finally {
+            setPasskeysEnabled(original);
+        }
     }
 
     // ---------- 频控 ----------
@@ -803,7 +927,9 @@ class SecurityFixesIT {
                 // 暴力破解用例各用一个专用账户，计数与锁定不影响其他用例
                 passwordOnlyUser("liam", "13800138001"), passwordOnlyUser("mia", "13800138002"),
                 // 用户名恰好是 nora 的已验证号码
-                passwordOnlyUser("13800138003", null), passwordOnlyUser("nora", "13800138003")));
+                passwordOnlyUser("13800138003", null), passwordOnlyUser("nora", "13800138003"),
+                // passkey 用例的专属账户，错误密码计数不影响其他用例
+                passwordOnlyUser("olivia", PASSKEY_PHONE)));
 
         HttpResponse<String> resp = http().send(HttpRequest.newBuilder(uri("/admin/realms"))
                         .header("Authorization", "Bearer " + adminToken())
@@ -886,6 +1012,40 @@ class SecurityFixesIT {
                         .header("Authorization", "Bearer " + token)
                         .GET().build(),
                 HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static boolean passkeysEnabled() throws Exception {
+        return JSON.readTree(adminGet("/admin/realms/" + REALM, adminToken()).body())
+                .path("webAuthnPolicyPasswordlessPasskeysEnabled").asBoolean(false);
+    }
+
+    /** 只改 passkeys 开关；GET 完整 realm 表示后整份写回，避免部分 PUT 把 CIBA / PAR 等 attributes 重置为默认值。 */
+    private static void setPasskeysEnabled(boolean enabled) throws Exception {
+        String token = adminToken();
+        ObjectNode realm = (ObjectNode) JSON.readTree(adminGet("/admin/realms/" + REALM, token).body());
+        realm.put("webAuthnPolicyPasswordlessPasskeysEnabled", enabled);
+        HttpResponse<String> resp = http().send(HttpRequest.newBuilder(uri("/admin/realms/" + REALM))
+                        .header("Authorization", "Bearer " + token)
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(realm.toString()))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(resp.statusCode()).as("更新 passkeys 开关: %s", resp.body()).isEqualTo(204);
+    }
+
+    private static void assertHasPasskeyConditionalUi(String html) {
+        assertThat(html).as("登录页应渲染 passkey conditional UI")
+                .contains("<form id=\"webauth\"")
+                .contains("name=\"authenticatorData\"")
+                .contains("autocomplete=\"username webauthn\"")
+                .contains("id=\"authenticateWebAuthnButton\"");
+    }
+
+    private static void assertNoPasskeyConditionalUi(String html) {
+        assertThat(html).as("passkeys 关闭时登录页不应渲染 passkey conditional UI")
+                .doesNotContain("id=\"webauth\"")
+                .doesNotContain("authenticatorData")
+                .doesNotContain("username webauthn");
     }
 
     private static String user(String username, String phone) {
@@ -1065,12 +1225,16 @@ class SecurityFixesIT {
         }
 
         HttpResponse<String> loginWithPassword(String clientId, String username, String password) throws Exception {
+            HttpResponse<String> loginPage = openLoginPage(clientId);
+            assertThat(loginPage.statusCode()).as("登录页: %s", describe(loginPage)).isEqualTo(200);
+            return submitForm(loginPage.body(), Map.of("username", username, "password", password));
+        }
+
+        HttpResponse<String> openLoginPage(String clientId) throws Exception {
             String authUrl = "/realms/" + REALM + "/protocol/openid-connect/auth?client_id=" + clientId
                     + "&response_type=code&scope=openid&redirect_uri="
                     + URLEncoder.encode(REDIRECT_URI, StandardCharsets.UTF_8);
-            HttpResponse<String> loginPage = send(HttpRequest.newBuilder(uri(authUrl)).GET());
-            assertThat(loginPage.statusCode()).as("登录页: %s", describe(loginPage)).isEqualTo(200);
-            return submitForm(loginPage.body(), Map.of("username", username, "password", password));
+            return send(HttpRequest.newBuilder(uri(authUrl)).GET());
         }
 
         HttpResponse<String> submitForm(String html, Map<String, String> fields) throws Exception {

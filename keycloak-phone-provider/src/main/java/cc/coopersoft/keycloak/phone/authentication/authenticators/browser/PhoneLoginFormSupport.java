@@ -20,6 +20,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * {@link PhoneLoginForm} 与 {@link PhoneOrPasswordLoginForm} 共用的手机号登录逻辑。
@@ -39,11 +40,27 @@ final class PhoneLoginFormSupport {
 
     private static final String FIELD_REMEMBER_ME = "rememberMe";
 
+    /**
+     * 纯短信表单没有 passkey，渲染前不需要任何准备动作。
+     */
+    private static final Consumer<AuthenticationFlowContext> NO_PREPARE = context -> {
+    };
+
     private PhoneLoginFormSupport() {
     }
 
     static Response challenge(AuthenticationFlowContext context, String template, String error,
                               MultivaluedMap<String, String> formData) {
+        return challenge(context, template, error, formData, NO_PREPARE);
+    }
+
+    /**
+     * 渲染错误页前先执行 {@code beforeRender}，让调用方把 passkey 等表单上下文补进去。
+     */
+    private static Response challenge(AuthenticationFlowContext context, String template, String error,
+                                      MultivaluedMap<String, String> formData,
+                                      Consumer<AuthenticationFlowContext> beforeRender) {
+        beforeRender.accept(context);
         LoginFormsProvider form = context.form()
                 .setExecution(context.getExecution().getId());
         if (error != null) {
@@ -70,23 +87,37 @@ final class PhoneLoginFormSupport {
 
     static boolean enabledUser(AuthenticationFlowContext context, UserModel user,
                                MultivaluedMap<String, String> formData, String template) {
+        return enabledUser(context, user, formData, template, NO_PREPARE);
+    }
+
+    static boolean enabledUser(AuthenticationFlowContext context, UserModel user,
+                               MultivaluedMap<String, String> formData, String template,
+                               Consumer<AuthenticationFlowContext> beforeRender) {
         if (!user.isEnabled()) {
             context.getEvent().user(user);
             context.getEvent().error(Errors.USER_DISABLED);
-            Response challengeResponse = challenge(context, template, Messages.ACCOUNT_DISABLED, formData);
+            Response challengeResponse
+                    = challenge(context, template, Messages.ACCOUNT_DISABLED, formData, beforeRender);
             context.challenge(challengeResponse);
             return false;
         }
-        return !isTemporarilyDisabledByBruteForce(context, user, formData, template);
+        return !isTemporarilyDisabledByBruteForce(context, user, formData, template, beforeRender);
     }
 
     static boolean isTemporarilyDisabledByBruteForce(AuthenticationFlowContext context, UserModel user,
                                                      MultivaluedMap<String, String> formData, String template) {
+        return isTemporarilyDisabledByBruteForce(context, user, formData, template, NO_PREPARE);
+    }
+
+    static boolean isTemporarilyDisabledByBruteForce(AuthenticationFlowContext context, UserModel user,
+                                                     MultivaluedMap<String, String> formData, String template,
+                                                     Consumer<AuthenticationFlowContext> beforeRender) {
         if (context.getRealm().isBruteForceProtected()) {
             if (context.getProtector().isTemporarilyDisabled(context.getSession(), context.getRealm(), user)) {
                 context.getEvent().user(user);
                 context.getEvent().error(Errors.USER_TEMPORARILY_DISABLED);
-                Response challengeResponse = challenge(context, template, Messages.INVALID_USER, formData);
+                Response challengeResponse
+                        = challenge(context, template, Messages.INVALID_USER, formData, beforeRender);
                 context.challenge(challengeResponse);
                 return true;
             }
@@ -95,8 +126,9 @@ final class PhoneLoginFormSupport {
     }
 
     private static boolean validateUser(AuthenticationFlowContext context, UserModel user,
-                                        MultivaluedMap<String, String> inputData, String template) {
-        if (!enabledUser(context, user, inputData, template)) {
+                                        MultivaluedMap<String, String> inputData, String template,
+                                        Consumer<AuthenticationFlowContext> beforeRender) {
+        if (!enabledUser(context, user, inputData, template, beforeRender)) {
             return false;
         }
         String rememberMe = inputData.getFirst(FIELD_REMEMBER_ME);
@@ -118,6 +150,14 @@ final class PhoneLoginFormSupport {
 
     static void performPhoneLogin(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
                                   String template) {
+        performPhoneLogin(context, formData, template, NO_PREPARE);
+    }
+
+    /**
+     * @param beforeRender 每次渲染错误页前执行，用于补上 passkey 等表单上下文；登录成功路径不会调用
+     */
+    static void performPhoneLogin(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
+                                  String template, Consumer<AuthenticationFlowContext> beforeRender) {
         if (formData.containsKey("cancel")) {
             context.cancelLogin();
             return;
@@ -127,35 +167,35 @@ final class PhoneLoginFormSupport {
 
         PhoneNumber rawPhoneNumber = PhoneNumberInput.readForm(session, formData);
         if (rawPhoneNumber.isEmpty()) {
-            context.challenge(challenge(context, template, PhoneConstants.MISSING_PHONE_NUMBER, formData));
+            context.challenge(challenge(context, template, PhoneConstants.MISSING_PHONE_NUMBER, formData, beforeRender));
             return;
         }
         Optional<PhoneNumber> normalized = PhoneNumberInput.normalize(rawPhoneNumber);
         if (normalized.isEmpty()) {
-            context.challenge(challenge(context, template, PhoneConstants.INVALID_PHONE_NUMBER, formData));
+            context.challenge(challenge(context, template, PhoneConstants.INVALID_PHONE_NUMBER, formData, beforeRender));
             return;
         }
         PhoneNumber phoneNumber = normalized.get();
         UserModel user = UserUtils.findUserByPhone(session.users(), context.getRealm(), phoneNumber);
         //用户不存在
         if (user == null) {
-            context.challenge(challenge(context, template, USER_NOT_EXISTS, formData));
+            context.challenge(challenge(context, template, USER_NOT_EXISTS, formData, beforeRender));
             return;
         }
         String code = formData.getFirst(PhoneConstants.FIELD_VERIFICATION_CODE);
         if (StringUtils.isBlank(code)) {
-            context.challenge(challenge(context, template, PhoneConstants.MISSING_VERIFY_CODE, formData));
+            context.challenge(challenge(context, template, PhoneConstants.MISSING_VERIFY_CODE, formData, beforeRender));
             return;
         }
         TokenCodeService tokenCodeService = session.getProvider(TokenCodeService.class);
         //验证码错误
         if (!tokenCodeService.validateCode(user, phoneNumber, code, TokenCodeType.LOGIN)) {
-            context.challenge(challenge(context, template, PhoneConstants.SMS_CODE_MISMATCH, formData));
+            context.challenge(challenge(context, template, PhoneConstants.SMS_CODE_MISMATCH, formData, beforeRender));
             return;
         }
 
         //一切OK，返回最终值
-        if (validateUser(context, user, formData, template)) {
+        if (validateUser(context, user, formData, template, beforeRender)) {
             context.success();
         }
     }

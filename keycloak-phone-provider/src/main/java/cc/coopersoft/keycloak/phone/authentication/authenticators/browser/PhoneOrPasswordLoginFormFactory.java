@@ -14,6 +14,11 @@ import java.util.List;
 public class PhoneOrPasswordLoginFormFactory implements AuthenticatorFactory {
 
     public static final String PROVIDER_ID = "auth-phone-password-login-form";
+
+    /**
+     * @deprecated 认证器需要按 session 构造 passkey 认证器，{@link #create(KeycloakSession)} 不再返回本常量，仅保留给外部引用。
+     */
+    @Deprecated
     public static final PhoneOrPasswordLoginForm SINGLETON = new PhoneOrPasswordLoginForm();
 
     /**
@@ -35,7 +40,8 @@ public class PhoneOrPasswordLoginFormFactory implements AuthenticatorFactory {
 
     @Override
     public Authenticator create(KeycloakSession session) {
-        return SINGLETON;
+        // passkey 认证器持有 session，不能复用单例
+        return new PhoneOrPasswordLoginForm(session);
     }
 
     @Override

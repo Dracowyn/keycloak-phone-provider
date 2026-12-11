@@ -1,10 +1,13 @@
 package cc.coopersoft.keycloak.phone.authentication.authenticators.browser;
 
 import cc.coopersoft.keycloak.phone.utils.PhoneUsername;
+import org.keycloak.WebAuthnConstants;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.Authenticator;
+import org.keycloak.authentication.AuthenticatorUtil;
 import org.keycloak.authentication.FlowStatus;
 import org.keycloak.authentication.authenticators.browser.AbstractUsernameFormAuthenticator;
+import org.keycloak.authentication.authenticators.browser.WebAuthnConditionalUIAuthenticator;
 import org.keycloak.authentication.authenticators.util.AuthenticatorUtils;
 import org.keycloak.events.Details;
 import org.keycloak.forms.login.LoginFormsProvider;
@@ -13,11 +16,14 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.credential.PasswordCredentialModel;
+import org.keycloak.models.credential.WebAuthnCredentialModel;
 
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import java.util.Optional;
 import java.util.Set;
+
+import static org.keycloak.authentication.authenticators.resetcred.ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN;
 
 public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator implements Authenticator {
 
@@ -28,6 +34,26 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
     public static final String USER_NOT_EXISTS = PhoneLoginFormSupport.USER_NOT_EXISTS;
 
     private static final String FIELD_USERNAME = "username";
+
+    /**
+     * passkey（WebAuthn conditional UI）认证器，必须按 session 构造；无参构造时为 {@code null}，passkey 逻辑全部关闭。
+     */
+    protected final WebAuthnConditionalUIAuthenticator webauthnAuth;
+
+    /**
+     * 兼容旧的无参构造，外部直接 {@code new} 时没有 session 构造 passkey 认证器。
+     */
+    public PhoneOrPasswordLoginForm() {
+        this.webauthnAuth = null;
+    }
+
+    public PhoneOrPasswordLoginForm(KeycloakSession session) {
+        this.webauthnAuth = new WebAuthnConditionalUIAuthenticator(session, context -> {
+            // passkey 出错时用本表单的登录页重绘，错误信息已由 passkey 认证器写进 form
+            LoginFormsProvider form = context.form().setExecution(context.getExecution().getId());
+            return PhoneLoginFormSupport.makeForm(form, PHONE_LOGIN_FORM_TPL);
+        });
+    }
 
     /**
      * @deprecated 手机号登录分支已不调用此方法，覆盖不再生效，后续版本移除。
@@ -75,6 +101,13 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
     @Override
     public void action(AuthenticationFlowContext context) {
         MultivaluedMap<String, String> formData = context.getHttpRequest().getDecodedFormParameters();
+        if (webauthnAuth != null && webauthnAuth.isPasskeysEnabled()
+                && (formData.containsKey(WebAuthnConstants.AUTHENTICATOR_DATA)
+                || formData.containsKey(WebAuthnConstants.ERROR))) {
+            // passkey 提交交给 Keycloak 的 passkey 认证器处理，校验、失败计数与错误页都由它负责
+            webauthnAuth.action(context);
+            return;
+        }
         if (!formData.containsKey(FIELD_LOGIN_TYPE)
                 || !"phone".equals(formData.getFirst(FIELD_LOGIN_TYPE))) {
             if (isPhoneAsUsernameEnabled(context) && !isUserAlreadySetBeforeUsernamePasswordAuth(context)) {
@@ -85,7 +118,7 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
             return;
         }
 
-        PhoneLoginFormSupport.performPhoneLogin(context, formData, PHONE_LOGIN_FORM_TPL);
+        PhoneLoginFormSupport.performPhoneLogin(context, formData, PHONE_LOGIN_FORM_TPL, this::preparePasskeyContext);
     }
 
     /**
@@ -164,7 +197,62 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
 
     @Override
     public void authenticate(AuthenticationFlowContext context) {
+        // 忘记密码页选中的用户没有验证任何凭据，若继续按他渲染会泄露其 passkey 情况与凭据 ID；
+        // 与 Keycloak 原生密码表单一致，进入登录页前先清掉。
+        clearUserIfComingFromResetPassword(context);
+        if (context.getUser() != null && alreadyAuthenticatedUsingPasswordlessCredential(context)) {
+            // 本流程中已经用 passkey 完成认证，不再要求密码
+            context.success();
+            return;
+        }
+        if (isConditionalPasskeysEnabled(context.getUser())) {
+            webauthnAuth.fillContextForm(context);
+        }
         PhoneLoginFormSupport.authenticate(context, PHONE_LOGIN_FORM_TPL);
+    }
+
+    /**
+     * 从「忘记密码」页返回登录页时清掉未经验证的选中用户，做法与 Keycloak {@code UsernamePasswordForm} 一致。
+     */
+    private void clearUserIfComingFromResetPassword(AuthenticationFlowContext context) {
+        if ("true".equals(context.getAuthenticationSession().getAuthNote(RESET_CREDENTIAL_USER_CHOSEN))) {
+            context.clearUser();
+            context.getAuthenticationSession().removeAuthNote(RESET_CREDENTIAL_USER_CHOSEN);
+        }
+    }
+
+    @Override
+    protected Response challenge(AuthenticationFlowContext context, String error, String field) {
+        // 密码错误、用户被禁用等通过父类重绘登录页，同样要带上 passkey 上下文
+        preparePasskeyContext(context);
+        return super.challenge(context, error, field);
+    }
+
+    /**
+     * 渲染登录页前补上 conditional UI 需要的 passkey 数据；开关关闭或用户没有 passkey 凭据时什么都不做。
+     */
+    private void preparePasskeyContext(AuthenticationFlowContext context) {
+        if (isConditionalPasskeysEnabled(context.getUser())) {
+            webauthnAuth.fillContextForm(context);
+        }
+    }
+
+    /**
+     * 与 Keycloak {@code UsernamePasswordForm} 一致：已开启 passkeys，且（还没有确定用户，或该用户已配置 passkey 凭据）。
+     */
+    protected boolean isConditionalPasskeysEnabled(UserModel currentUser) {
+        return webauthnAuth != null && webauthnAuth.isPasskeysEnabled()
+                && (currentUser == null
+                || currentUser.credentialManager().isConfiguredFor(WebAuthnCredentialModel.TYPE_PASSWORDLESS));
+    }
+
+    /**
+     * 与 Keycloak {@code UsernamePasswordForm} 一致：本次认证会话已用 passkey 凭据完成认证。
+     */
+    private boolean alreadyAuthenticatedUsingPasswordlessCredential(AuthenticationFlowContext context) {
+        return webauthnAuth != null && webauthnAuth.isPasskeysEnabled()
+                && AuthenticatorUtil.getAuthnCredentials(context.getAuthenticationSession())
+                .contains(WebAuthnCredentialModel.TYPE_PASSWORDLESS);
     }
 
     @Override
