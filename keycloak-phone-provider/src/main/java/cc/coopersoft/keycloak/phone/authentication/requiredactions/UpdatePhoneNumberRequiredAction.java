@@ -45,7 +45,7 @@ public class UpdatePhoneNumberRequiredAction implements RequiredActionProvider {
         String newPhoneNumber = formData.getFirst(PhoneConstants.FIELD_PHONE_NUMBER);
         String oldPhoneNumber = user.getFirstAttribute(PhoneConstants.USER_ATTRIBUTE_FIELD_PHONE_NUMBER);
 
-        if (!newPhoneNumber.equals(oldPhoneNumber)) {
+        if (!isSubmissionAllowed(newPhoneNumber, oldPhoneNumber)) {
             Response challenge = context.form()
                     .setError("User cannot change phone number via rest api")
                     .setFormData(formData)
@@ -54,6 +54,27 @@ public class UpdatePhoneNumberRequiredAction implements RequiredActionProvider {
             return;
         }
         context.success();
+    }
+
+    /**
+     * 判断本次提交是否允许通过：当前号码去掉首尾空白后必须非空，且表单未提交号码
+     * （{@code submitted == null}）或提交的号码与其一致。
+     * 现值没有号码时一律拒绝，以保持修复前「没有号码不能通过这个必需操作」的行为；
+     * 旧值有号码而提交空白（试图清空号码）因此也会被拒绝。
+     */
+    static boolean isSubmissionAllowed(String submitted, String current) {
+        String currentNumber = normalizePhoneNumber(current);
+        if (currentNumber.isEmpty()) {
+            return false;
+        }
+        return submitted == null || normalizePhoneNumber(submitted).equals(currentNumber);
+    }
+
+    private static String normalizePhoneNumber(String phoneNumber) {
+        if (phoneNumber == null) {
+            return "";
+        }
+        return phoneNumber.trim();
     }
 
     @Override
