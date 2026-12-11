@@ -5,6 +5,7 @@ import cc.coopersoft.keycloak.phone.providers.spi.TokenCodeService;
 import cc.coopersoft.keycloak.phone.utils.PhoneConstants;
 import cc.coopersoft.keycloak.phone.utils.PhoneNumber;
 import cc.coopersoft.keycloak.phone.utils.PhoneNumberInput;
+import cc.coopersoft.keycloak.phone.utils.PhoneNumberMask;
 import cc.coopersoft.keycloak.phone.utils.StringUtils;
 import cc.coopersoft.keycloak.phone.utils.UserUtils;
 import org.keycloak.authentication.AuthenticationFlowContext;
@@ -150,16 +151,26 @@ final class PhoneLoginFormSupport {
 
     static void performPhoneLogin(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
                                   String template) {
-        performPhoneLogin(context, formData, template, NO_PREPARE);
+        performPhoneLogin(context, formData, template, NO_PREPARE, null, false);
     }
 
     /**
-     * @param beforeRender 每次渲染错误页前执行，用于补上 passkey 等表单上下文；登录成功路径不会调用
+     * @param beforeRender        每次渲染错误页前执行，用于恢复锁定表单、补上 passkey 等表单上下文；登录成功路径不会调用
+     * @param expectedUser        期望登录的用户
+     * @param requireExpectedUser 为 {@code true} 时必须有期望用户，且按号码找到的用户必须是同一账户，
+     *                            否则在校验验证码前拒绝
      */
     static void performPhoneLogin(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
-                                  String template, Consumer<AuthenticationFlowContext> beforeRender) {
+                                  String template, Consumer<AuthenticationFlowContext> beforeRender,
+                                  UserModel expectedUser, boolean requireExpectedUser) {
         if (formData.containsKey("cancel")) {
             context.cancelLogin();
+            return;
+        }
+        if (requireExpectedUser && expectedUser == null) {
+            // 前一步锁定的用户已经不可用（被删、联邦用户不可用等），与密码分支一样按未找到用户拒绝
+            context.getEvent().error(Errors.USER_NOT_FOUND);
+            context.challenge(challenge(context, template, USER_NOT_EXISTS, formData, beforeRender));
             return;
         }
 
@@ -179,6 +190,14 @@ final class PhoneLoginFormSupport {
         UserModel user = UserUtils.findUserByPhone(session.users(), context.getRealm(), phoneNumber);
         //用户不存在
         if (user == null) {
+            context.challenge(challenge(context, template, USER_NOT_EXISTS, formData, beforeRender));
+            return;
+        }
+        if (expectedUser != null && !expectedUser.getId().equals(user.getId())) {
+            // 不泄露号码是否属于其他账户，也不消费验证码；事件里号码只留尾号，不记录对方账户 id
+            context.getEvent().user(expectedUser);
+            context.getEvent().detail(PhoneConstants.FIELD_PHONE_NUMBER, PhoneNumberMask.tail(phoneNumber));
+            context.getEvent().error(Errors.DIFFERENT_USER_AUTHENTICATING);
             context.challenge(challenge(context, template, USER_NOT_EXISTS, formData, beforeRender));
             return;
         }

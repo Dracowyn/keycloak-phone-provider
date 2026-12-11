@@ -118,7 +118,10 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
             return;
         }
 
-        PhoneLoginFormSupport.performPhoneLogin(context, formData, PHONE_LOGIN_FORM_TPL, this::preparePasskeyContext);
+        // 前一步已确定用户时，短信分支也只能登录同一个账户；锁定的用户已不可用时同样拒绝
+        boolean userWasSet = isUserAlreadySetBeforeUsernamePasswordAuth(context);
+        PhoneLoginFormSupport.performPhoneLogin(context, formData, PHONE_LOGIN_FORM_TPL,
+                this::prepareRerender, userWasSet ? context.getUser() : null, userWasSet);
     }
 
     /**
@@ -205,6 +208,15 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
             context.success();
             return;
         }
+        if (context.getUser() != null) {
+            // 前一步（如提示重新登录时的 CookieAuthenticator）已经确定用户：锁定登录页，后续只认这个用户
+            LoginFormsProvider form = context.form();
+            form.setAttribute(LoginFormsProvider.USERNAME_HIDDEN, true);
+            form.setAttribute(LoginFormsProvider.REGISTRATION_DISABLED, true);
+            context.getAuthenticationSession().setAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH, "true");
+        } else {
+            context.getAuthenticationSession().removeAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
+        }
         if (isConditionalPasskeysEnabled(context.getUser())) {
             webauthnAuth.fillContextForm(context);
         }
@@ -235,6 +247,15 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
         if (isConditionalPasskeysEnabled(context.getUser())) {
             webauthnAuth.fillContextForm(context);
         }
+    }
+
+    /**
+     * 错误重绘前恢复锁定界面（只显示密码框、隐藏注册入口），再补上 passkey 上下文。
+     */
+    private void prepareRerender(AuthenticationFlowContext context) {
+        // 原生密码错误路径也用它恢复「重新登录」表单，短信分支的拒绝重绘同样需要
+        AuthenticatorUtils.setupReauthenticationInUsernamePasswordFormError(context);
+        preparePasskeyContext(context);
     }
 
     /**

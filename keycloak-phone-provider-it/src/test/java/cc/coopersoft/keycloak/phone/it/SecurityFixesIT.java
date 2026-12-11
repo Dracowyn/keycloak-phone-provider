@@ -55,6 +55,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   暴力破解计数覆盖用户名与号码两条路径。</li>
  *   <li>开启 passkeys 后手机号登录页渲染 WebAuthn conditional UI，passkey 提交失败与短信分支错误重绘都保留；
  *   忘记密码流程选中的用户不会带到登录页；关闭 passkeys 时行为不变。</li>
+ *   <li>已有 SSO 会话 + prompt=login 重新登录时锁定前一步的用户，密码、号码 + 密码、短信分支都不能换成其他账户。</li>
  * </ul>
  */
 class SecurityFixesIT {
@@ -69,6 +70,9 @@ class SecurityFixesIT {
     /** 浏览器流程同样只挂 {@code auth-phone-password-login-form}，但执行器没有配置，即默认行为。 */
     private static final String PHONE_DEFAULT_CLIENT_ID = "it-phone-default-app";
     private static final String PHONE_DEFAULT_BROWSER_FLOW = "phone-password-browser-default";
+    /** 浏览器流程带 {@code auth-cookie}，用于复现「已有 SSO 会话 + prompt=login 重新登录」。 */
+    private static final String SSO_CLIENT_ID = "it-phone-sso-app";
+    private static final String SSO_BROWSER_FLOW = "phone-sso-browser";
     /** realm 的暴力破解阈值：连续失败这么多次后临时锁定。其他用例的同一用户失败次数都低于它。 */
     private static final int FAILURE_FACTOR = 3;
     /** 等失败计数到达期望值的上限。 */
@@ -81,6 +85,8 @@ class SecurityFixesIT {
     private static final String REDIRECT_URI = "http://localhost/cb";
     /** passkey 用例的专属号码，不与共享账户共用，避免暴力破解计数相互影响。 */
     private static final String PASSKEY_PHONE = "19900000001";
+    /** 重新登录用例的专属号码，避免验证码与频控和其他用例相互影响。 */
+    private static final String SSO_PHONE = "19900000002";
     private static final String COOKIE_NAME = "SMS_OTP_ANSWERED";
     private static final Pattern CODE_IN_LOG = Pattern.compile(">>>\\s*([0-9]{4,8})");
     private static final Pattern FORM_ACTION = Pattern.compile("<form[^>]*action=\"([^\"]+)\"");
@@ -414,6 +420,86 @@ class SecurityFixesIT {
         } finally {
             setPasskeysEnabled(original);
         }
+    }
+
+    // ---------- 重新登录 ----------
+
+    /** 用密码完成一次登录，返回持有 SSO Cookie 的浏览器；不跟随回客户端的重定向。 */
+    private static Browser loginWithSso(String username, String password) throws Exception {
+        Browser browser = new Browser();
+        HttpResponse<String> done = browser.loginWithPassword(SSO_CLIENT_ID, username, password);
+        assertThat(done.statusCode()).as("首次登录: %s", describe(done)).isEqualTo(302);
+        return browser;
+    }
+
+    @Test
+    @DisplayName("重新登录：锁定前一步的用户，其他账户的密码不能登录，锁定用户的密码成功")
+    void reloginLocksUserFromPreviousStep() throws Exception {
+        Browser browser = loginWithSso("peter", "peter-pass");
+        HttpResponse<String> page = browser.openLoginPage(SSO_CLIENT_ID, "prompt=login");
+        assertThat(page.statusCode()).as("重新登录页: %s", describe(page)).isEqualTo(200);
+        assertThat(page.body()).as("应锁定前一步的用户，只显示密码框")
+                .doesNotContain("id=\"username\"")
+                .doesNotContain("name=\"username\"")
+                .contains("id=\"password\"")
+                .doesNotContain("kc-registration-container");
+
+        HttpResponse<String> otherAccount = browser.submitForm(page.body(),
+                Map.of("username", "quinn", "password", "quinn-pass"));
+        assertThat(otherAccount.statusCode()).as("其他账户的密码不能登录: %s", describe(otherAccount)).isEqualTo(200);
+        assertThat(otherAccount.headers().firstValue("Location")).as("不应跳回客户端").isEmpty();
+
+        HttpResponse<String> success = browser.submitForm(otherAccount.body(), Map.of("password", "peter-pass"));
+        assertThat(success.statusCode()).as("锁定用户的密码应登录成功: %s", describe(success)).isEqualTo(302);
+        assertThat(loggedInUsername(SSO_CLIENT_ID, success)).isEqualTo("peter");
+    }
+
+    @Test
+    @DisplayName("重新登录：先输错一次密码，也不能改用其他账户的号码 + 密码登录")
+    void reloginRejectsOtherAccountPhonePassword() throws Exception {
+        Browser browser = loginWithSso("rosa", "rosa-pass");
+        HttpResponse<String> page = browser.openLoginPage(SSO_CLIENT_ID, "prompt=login");
+        assertThat(page.statusCode()).as("重新登录页: %s", describe(page)).isEqualTo(200);
+
+        HttpResponse<String> wrong = browser.submitForm(page.body(), Map.of("password", "wrong-pass"));
+        assertThat(wrong.statusCode()).as("错误密码应停留在登录页: %s", describe(wrong)).isEqualTo(200);
+
+        HttpResponse<String> otherAccount = browser.submitForm(wrong.body(), Map.of(
+                "username", SSO_PHONE,
+                "password", "quinn-pass"));
+        assertThat(otherAccount.statusCode()).as("不能换成前一步之外的账户: %s", describe(otherAccount)).isEqualTo(200);
+        assertThat(otherAccount.headers().firstValue("Location")).as("不应登录成功").isEmpty();
+    }
+
+    @Test
+    @DisplayName("重新登录：短信分支不能登录其他账户，且验证码没有被消费")
+    void reloginRejectsOtherAccountSmsWithoutConsumingCode() throws Exception {
+        Browser browser = loginWithSso("sam", "sam-pass");
+        HttpResponse<String> page = browser.openLoginPage(SSO_CLIENT_ID, "prompt=login");
+        assertThat(page.statusCode()).as("重新登录页: %s", describe(page)).isEqualTo(200);
+
+        String code = sendCodeAndAwait("login-code", SSO_PHONE);
+        HttpResponse<String> rejected = browser.submitForm(page.body(), Map.of(
+                "loginType", "phone",
+                "phoneNumber", SSO_PHONE,
+                "smsCode", code));
+        assertThat(rejected.statusCode()).as("不能给前一步之外的账户用短信登录: %s", describe(rejected)).isEqualTo(200);
+        assertThat(rejected.headers().firstValue("Location")).as("不应登录成功").isEmpty();
+        assertThat(rejected.body()).as("被拒后仍应锁定前一步的用户")
+                .doesNotContain("id=\"username\"")
+                .doesNotContain("name=\"username\"")
+                .doesNotContain("kc-registration-container");
+
+        // 验证码没有被消费：号码主人用同一个验证码可以正常登录
+        Browser quinnBrowser = new Browser();
+        HttpResponse<String> quinnPage = quinnBrowser.openLoginPage(SSO_CLIENT_ID);
+        assertThat(quinnPage.statusCode()).as("quinn 登录页: %s", describe(quinnPage)).isEqualTo(200);
+        HttpResponse<String> done = quinnBrowser.submitForm(quinnPage.body(), Map.of(
+                "loginType", "phone",
+                "phoneNumber", SSO_PHONE,
+                "smsCode", code));
+        assertThat(done.statusCode()).as("验证码应仍可被号码主人使用: %s", describe(done)).isEqualTo(302);
+        assertThat(loggedInUsername(SSO_CLIENT_ID, done)).isEqualTo("quinn");
     }
 
     // ---------- 频控 ----------
@@ -851,6 +937,11 @@ class SecurityFixesIT {
                     "publicClient": true,
                     "standardFlowEnabled": true,
                     "redirectUris": ["http://localhost/*"]
+                  }, {
+                    "clientId": "it-phone-sso-app",
+                    "publicClient": true,
+                    "standardFlowEnabled": true,
+                    "redirectUris": ["http://localhost/*"]
                   }],
                   "authenticatorConfig": [
                     {"alias": "phone-as-username", "config": {"phoneAsUsername": "true"}}
@@ -914,6 +1005,23 @@ class SecurityFixesIT {
                         {"authenticator": "direct-grant-validate-password", "requirement": "REQUIRED", "priority": 20,
                          "authenticatorFlow": false, "userSetupAllowed": false}
                       ]
+                    },
+                    {
+                      "alias": "phone-sso-browser", "providerId": "basic-flow", "topLevel": true, "builtIn": false,
+                      "authenticationExecutions": [
+                        {"authenticator": "auth-cookie", "requirement": "ALTERNATIVE", "priority": 10,
+                         "authenticatorFlow": false, "userSetupAllowed": false},
+                        {"authenticator": "phone-sso-forms", "requirement": "ALTERNATIVE", "priority": 20,
+                         "authenticatorFlow": true, "flowAlias": "phone-sso-forms", "userSetupAllowed": false}
+                      ]
+                    },
+                    {
+                      "alias": "phone-sso-forms", "providerId": "basic-flow", "topLevel": false, "builtIn": false,
+                      "authenticationExecutions": [
+                        {"authenticator": "auth-phone-password-login-form", "requirement": "REQUIRED", "priority": 10,
+                         "authenticatorFlow": false, "userSetupAllowed": false,
+                         "authenticatorConfig": "phone-as-username"}
+                      ]
                     }
                   ],
                   "users": [%4$s]
@@ -929,7 +1037,10 @@ class SecurityFixesIT {
                 // 用户名恰好是 nora 的已验证号码
                 passwordOnlyUser("13800138003", null), passwordOnlyUser("nora", "13800138003"),
                 // passkey 用例的专属账户，错误密码计数不影响其他用例
-                passwordOnlyUser("olivia", PASSKEY_PHONE)));
+                passwordOnlyUser("olivia", PASSKEY_PHONE),
+                // 重新登录用例的专属账户：A 用于先登录拿 SSO，quinn 是不能被换成的另一个账户
+                passwordOnlyUser("peter", null), passwordOnlyUser("rosa", null), passwordOnlyUser("sam", null),
+                passwordOnlyUser("quinn", SSO_PHONE)));
 
         HttpResponse<String> resp = http().send(HttpRequest.newBuilder(uri("/admin/realms"))
                         .header("Authorization", "Bearer " + adminToken())
@@ -958,6 +1069,7 @@ class SecurityFixesIT {
         // 把「手机号 + 密码」的浏览器 / 直授流程绑到专用客户端，不影响其他用例的 realm 级流程
         bindClientFlows(token, PHONE_CLIENT_ID, Map.of("browser", PHONE_BROWSER_FLOW, "direct_grant", PHONE_DIRECT_FLOW));
         bindClientFlows(token, PHONE_DEFAULT_CLIENT_ID, Map.of("browser", PHONE_DEFAULT_BROWSER_FLOW));
+        bindClientFlows(token, SSO_CLIENT_ID, Map.of("browser", SSO_BROWSER_FLOW));
     }
 
     /**
@@ -1231,9 +1343,14 @@ class SecurityFixesIT {
         }
 
         HttpResponse<String> openLoginPage(String clientId) throws Exception {
+            return openLoginPage(clientId, null);
+        }
+
+        HttpResponse<String> openLoginPage(String clientId, String extraQuery) throws Exception {
             String authUrl = "/realms/" + REALM + "/protocol/openid-connect/auth?client_id=" + clientId
                     + "&response_type=code&scope=openid&redirect_uri="
-                    + URLEncoder.encode(REDIRECT_URI, StandardCharsets.UTF_8);
+                    + URLEncoder.encode(REDIRECT_URI, StandardCharsets.UTF_8)
+                    + (extraQuery == null || extraQuery.isEmpty() ? "" : "&" + extraQuery);
             return send(HttpRequest.newBuilder(uri(authUrl)).GET());
         }
 
