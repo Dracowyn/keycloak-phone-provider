@@ -2,12 +2,14 @@
 
 部署与认证流程配置见 [README.md](./README.md)，接口契约、安全行为与前端迁移步骤见 [API.md](./API.md)。本文只记录版本变化，不替代部署或接口参考。
 
-当前版本为 **2.4.1**，Keycloak 基线为 **26.8.2**。早期版本不补写未经确认的发布日期。
+当前版本为 **2.5.0**，Keycloak 基线为 **26.8.2**。早期版本不补写未经确认的发布日期。
 
-## 未发布
+## 2.5.0 — 2026-12-11
 
 | 类别 | 变更 |
 |---|---|
+| 功能 | `Phone Or Password Login Form` 支持通行密钥（passkey）登录，行为与 Keycloak 自带的 `Username Password Form` 一致：realm 开启 passkeys 后，登录页首次渲染、密码错误重绘与短信分支出错重绘都带上 conditional UI 数据，通行密钥提交交给 Keycloak 的 `WebAuthnConditionalUIAuthenticator` 校验与计数。从「忘记密码」返回登录页时清掉忘记密码页选中的用户，登录页不会带出该用户的通行密钥信息。passkeys 关闭时行为不变。主题须渲染 conditional UI 部分才看得到入口，见 [README](./README.md#浏览器手机号登录表单)。`PhoneOrPasswordLoginFormFactory.create` 改为按会话新建认证器，公共常量 `SINGLETON` 保留但标为废弃，不再由 `create` 返回。 |
+| 安全 | `Phone Or Password Login Form` 认流程前一步已确定的用户（如 `prompt=login` / `max_age` 重新登录时 `Cookie` 认证器放入的 SSO 用户），与原生表单一致：设 `USER_SET_BEFORE_USERNAME_PASSWORD_AUTH`，登录页隐藏用户名、不显示注册入口，出错重绘后保持锁定；密码、号码 + 密码与通行密钥只认该用户；短信分支只接受该用户本人的号码，其他号码（或锁定用户已不可用时）在校验验证码之前按 `userNotExists` 拒绝，不消费验证码，事件记 `different_user_authenticating` 并只留号码尾号。以前输错一次密码后表单就接受其他账户的凭据，只靠 Keycloak 最后的 `DIFFERENT_USER_AUTHENTICATED` 检查拦住。 |
 | 修复 | `UPDATE_PHONE_NUMBER` 必需操作提交时，表单不带 `phoneNumber`（User Profile 把号码设为只读或不在资料表单中）不再空指针返回 500，用户已有号码时视为未尝试改号直接通过；提交的号码与现值比较前去掉首尾空白。用户没有号码、号码不同或试图清空已有号码时照旧拒绝，错误消息不变。 |
 | 文档 | README 补充配套前端的 GitHub 地址、版本对应与主题 jar 安装步骤；API.md 错误码全表的项数更正为 21。 |
 

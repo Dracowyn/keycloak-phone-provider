@@ -1,6 +1,6 @@
 # 手机号与短信接口参考
 
-本文面向前端与服务端集成开发者，按当前源码说明接口，对应版本 2.4.1；各版本引入的行为变化单独标注。部署、配置键与认证流程见 [README](README.md)，版本历史见 [CHANGELOG](CHANGELOG.md)。本文由原 `API_MIGRATION_GUIDE.md` 改名整理而来。
+本文面向前端与服务端集成开发者，按当前源码说明接口，对应版本 2.5.0；各版本引入的行为变化单独标注。部署、配置键与认证流程见 [README](README.md)，版本历史见 [CHANGELOG](CHANGELOG.md)。本文由原 `API_MIGRATION_GUIDE.md` 改名整理而来。
 
 ## 目录
 

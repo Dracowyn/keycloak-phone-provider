@@ -25,7 +25,7 @@
 | 能力 | 范围 |
 | --- | --- |
 | 短信发送 | 阿里云短信；按 realm、验证码用途覆盖模板和签名 |
-| 手机号认证 | 浏览器短信登录、手机号或密码登录、直授手机号认证 |
+| 手机号认证 | 浏览器短信登录、手机号或密码登录（可同时用通行密钥）、直授手机号认证 |
 | 短信 MFA | `OTP over SMS`、首次配置必需操作、签名免短信验证 Cookie |
 | 用户开户与维护 | 手机号注册、手机号或邮箱注册、Everybody 自动开户、验证码绑定与解绑、凭据重置 |
 | 人机验证 | 极验 v3/v4、腾讯云验证码；reCAPTCHA 仅后端校验，前端配置不返回 siteKey |
@@ -279,6 +279,10 @@ spi-phone-provider-config-location-black-list=\u865a\u62df
 
 号码写法：去掉首尾空白后，全数字按默认区号（`defaultAreacode`，默认 86）；或以 `+` 开头写成 `+<区号> <号码>` / `+<区号>-<号码>`，区号与号码之间恰好一个空格或连字符。邮箱、字母、多个分隔符、`86 138…` 这类不带 `+` 的写法都不是号码。解析出的区号与号码还要通过号码校验；`areaLocked` 为真时只接受默认区号。号码找到的账户，其用户名按用户名 / 邮箱查找必须查回它自己；查到别的账户（如用户名恰好是另一个账户的邮箱）或多个账户时不按号码登录，日志打 WARN，只记号码尾号与账户 ID。关闭 `phoneAsUsername` 后恢复只认用户名 / 邮箱。
 
+**通行密钥（passkey）：** 自 2.5.0 起，`Phone Or Password Login Form` 与 Keycloak 自带的 `Username Password Form` 一样支持通行密钥的 conditional UI。realm 开启 passkeys（认证（Authentication）> 策略（Policies）> Webauthn Passwordless Policy 中启用 passkeys）后，登录页首次渲染、密码错误重绘与短信分支出错重绘都带上通行密钥数据，浏览器自动填充或「使用通行密钥」按钮提交的通行密钥由 Keycloak 自带的通行密钥认证器校验，失败计数与原生一致。passkeys 关闭时登录页与各登录分支不变。`Phone Credit Login Form` 不支持通行密钥。主题须渲染 Keycloak 的 conditional UI 部分（`enableWebAuthnConditionalUI` 为真时的隐藏表单 `#webauth`、用户名框 `autocomplete="username webauthn"` 与配套脚本），否则页面上看不到入口。用户要在账户中心注册通行密钥，还需在必需操作（Required actions）里启用 `Webauthn Register Passwordless`；先接好登录页再启用，否则用户能注册却无法用它登录。
+
+**重新登录时锁定用户：** 自 2.5.0 起，流程前一步已经确定用户时（例如客户端带 `prompt=login` 或 `max_age` 要求已登录用户重新登录，`Cookie` 认证器把 SSO 用户放进认证会话），本表单与 Keycloak 原生表单一样锁定该用户：登录页隐藏用户名输入框（`usernameHidden`）、不显示注册入口，密码与通行密钥只认这个用户，输错密码也不会解除锁定；短信分支只接受该用户本人的号码，其他号码在校验验证码之前按「号码不存在」拒绝，不消费验证码。以前输错一次密码后表单就接受其他账户的凭据，只靠 Keycloak 最后的会话检查拒绝。自定义主题在 `usernameHidden` 为真时不必提交用户名。
+
 **暴力破解检测的部署建议：** 本表单的错误密码会计数，知道某人用户名、邮箱或（开启 `phoneAsUsername` 时）已验证号码的人就能故意输错密码把对方锁住，锁定期间对方连短信验证码也登不进来。开启暴力破解检测时，在 realm 设置（Realm settings）> 安全防御（Security defenses）> 暴力破解检测（Brute force detection）把暴力破解模式（Brute Force Mode）设为暂时锁定（Lockout temporarily），不要用永久锁定（Lockout permanently）或先暂时锁定、之后永久锁定（Lockout permanently after temporary lockout）：永久锁定会禁用账户，要等管理员手动启用，用户无法自助恢复。同时在反向代理或网关上按来源 IP 给登录表单的提交（`/realms/<realm>/login-actions/authenticate`）限流；直授流程启用了 `direct-grant-validate-username-phone` 时，token 端点（`/realms/<realm>/protocol/openid-connect/token`）同样限流。
 
 ### 直授手机号登录
@@ -441,7 +445,7 @@ Release 附件取 `target/providers/` 的六个 provider jar，并标清可选�
 
 ## 版本与升级
 
-当前版本：**2.4.1**；Keycloak 基线：**26.8.2**。版本历史见 [CHANGELOG.md](./CHANGELOG.md)，接口和安全迁移见 [API.md](./API.md#前端迁移步骤)。
+当前版本：**2.5.0**；Keycloak 基线：**26.8.2**。版本历史见 [CHANGELOG.md](./CHANGELOG.md)，接口和安全迁移见 [API.md](./API.md#前端迁移步骤)。
 
 ### 已知限制
 
