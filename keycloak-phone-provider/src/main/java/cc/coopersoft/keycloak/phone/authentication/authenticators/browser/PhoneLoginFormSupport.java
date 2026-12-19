@@ -9,7 +9,7 @@ import cc.coopersoft.keycloak.phone.utils.PhoneNumberMask;
 import cc.coopersoft.keycloak.phone.utils.StringUtils;
 import cc.coopersoft.keycloak.phone.utils.UserUtils;
 import org.keycloak.authentication.AuthenticationFlowContext;
-import org.keycloak.events.Details;
+import org.keycloak.authentication.authenticators.util.AuthenticatorUtils;
 import org.keycloak.events.Errors;
 import org.keycloak.forms.login.LoginFormsProvider;
 import org.keycloak.forms.login.freemarker.model.LoginBean;
@@ -22,6 +22,9 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import java.util.Optional;
 import java.util.function.Consumer;
+
+import static org.keycloak.authentication.authenticators.browser.AbstractUsernameFormAuthenticator.USER_SET_BEFORE_USERNAME_PASSWORD_AUTH;
+import static org.keycloak.authentication.authenticators.resetcred.ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN;
 
 /**
  * {@link PhoneLoginForm} 与 {@link PhoneOrPasswordLoginForm} 共用的手机号登录逻辑。
@@ -39,10 +42,8 @@ final class PhoneLoginFormSupport {
 
     private static final String FIELD_PASSWORD_CONFIRM = "password-confirm";
 
-    private static final String FIELD_REMEMBER_ME = "rememberMe";
-
     /**
-     * 纯短信表单没有 passkey，渲染前不需要任何准备动作。
+     * 渲染前不需要任何准备动作，供已废弃的旧方法使用。
      */
     private static final Consumer<AuthenticationFlowContext> NO_PREPARE = context -> {
     };
@@ -126,19 +127,19 @@ final class PhoneLoginFormSupport {
         return false;
     }
 
+    /**
+     * @param userSetBefore 前一步已确定用户（重新登录）时为 {@code true}
+     */
     private static boolean validateUser(AuthenticationFlowContext context, UserModel user,
                                         MultivaluedMap<String, String> inputData, String template,
-                                        Consumer<AuthenticationFlowContext> beforeRender) {
+                                        Consumer<AuthenticationFlowContext> beforeRender, boolean userSetBefore) {
         if (!enabledUser(context, user, inputData, template, beforeRender)) {
             return false;
         }
-        String rememberMe = inputData.getFirst(FIELD_REMEMBER_ME);
-        boolean remember = "on".equalsIgnoreCase(rememberMe);
-        if (remember) {
-            context.getAuthenticationSession().setAuthNote(Details.REMEMBER_ME, "true");
-            context.getEvent().detail(Details.REMEMBER_ME, "true");
-        } else {
-            context.getAuthenticationSession().removeAuthNote(Details.REMEMBER_ME);
+        // 与 Keycloak UsernamePasswordForm 一致：realm 关闭「记住我」时表单字段不生效；前一步已确定用户时
+        // 锁定的登录页没有「记住我」，不能用表单值覆盖前一步留下的设置（DRA-290）
+        if (!userSetBefore) {
+            AuthenticatorUtils.processRememberMe(context, inputData);
         }
         context.setUser(user);
         return true;
@@ -149,16 +150,46 @@ final class PhoneLoginFormSupport {
         context.challenge(makeForm(form, template));
     }
 
-    static void performPhoneLogin(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
-                                  String template) {
-        performPhoneLogin(context, formData, template, NO_PREPARE, null, false);
+    /**
+     * 从「忘记密码」页返回登录页时清掉忘记密码页选中的用户，做法与 Keycloak {@code UsernamePasswordForm} 一致。
+     * 该用户没有验证过任何凭据，不清掉的话登录页会按他锁定，或带出他的 passkey 情况。
+     */
+    static void clearUserIfComingFromResetPassword(AuthenticationFlowContext context) {
+        if ("true".equals(context.getAuthenticationSession().getAuthNote(RESET_CREDENTIAL_USER_CHOSEN))) {
+            context.clearUser();
+            context.getAuthenticationSession().removeAuthNote(RESET_CREDENTIAL_USER_CHOSEN);
+        }
+    }
+
+    /**
+     * 渲染登录页前调用，做法与 Keycloak {@code UsernamePasswordForm#authenticate} 一致：前一步（如提示重新登录时的
+     * CookieAuthenticator）已经确定用户时锁定登录页，隐藏用户名、不显示注册入口，并设
+     * {@code USER_SET_BEFORE_USERNAME_PASSWORD_AUTH}，后续提交只认这个用户；没有确定用户时清掉该标记。
+     */
+    static void lockFormToUserSetBefore(AuthenticationFlowContext context) {
+        if (context.getUser() != null) {
+            LoginFormsProvider form = context.form();
+            form.setAttribute(LoginFormsProvider.USERNAME_HIDDEN, true);
+            form.setAttribute(LoginFormsProvider.REGISTRATION_DISABLED, true);
+            context.getAuthenticationSession().setAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH, "true");
+        } else {
+            context.getAuthenticationSession().removeAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
+        }
+    }
+
+    /**
+     * 本表单渲染时前一步是否已经确定用户，即 {@link #lockFormToUserSetBefore} 设下的标记。
+     */
+    static boolean isUserSetBefore(AuthenticationFlowContext context) {
+        return Boolean.parseBoolean(context.getAuthenticationSession().getAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH));
     }
 
     /**
      * @param beforeRender        每次渲染错误页前执行，用于恢复锁定表单、补上 passkey 等表单上下文；登录成功路径不会调用
      * @param expectedUser        期望登录的用户
-     * @param requireExpectedUser 为 {@code true} 时必须有期望用户，且按号码找到的用户必须是同一账户，
-     *                            否则在校验验证码前拒绝
+     * @param requireExpectedUser 前一步已确定用户时为 {@code true}：必须有期望用户，且按号码找到的用户必须是同一账户，
+     *                            否则不校验验证码就拒绝，页面提示与本人号码缺验证码或验证码错误时相同；
+     *                            登录成功时不改「记住我」
      */
     static void performPhoneLogin(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
                                   String template, Consumer<AuthenticationFlowContext> beforeRender,
@@ -193,15 +224,20 @@ final class PhoneLoginFormSupport {
             context.challenge(challenge(context, template, USER_NOT_EXISTS, formData, beforeRender));
             return;
         }
+        String code = formData.getFirst(PhoneConstants.FIELD_VERIFICATION_CODE);
         if (expectedUser != null && !expectedUser.getId().equals(user.getId())) {
-            // 不泄露号码是否属于其他账户，也不消费验证码；事件里号码只留尾号，不记录对方账户 id
+            // 号码不属于锁定的用户。前一步可能凭不可信输入确定了用户（如前置的 Username Form），
+            // 提示若与本人号码不同，不用发短信就能确认号码属于哪个账户；因此页面提示与本人号码缺验证码或
+            // 验证码错误时完全一致。不调用验证码服务：不消费、也不给对方号码的验证码计输错次数。
+            // 真实原因只记进事件，号码只留尾号，不记录对方账户 id
             context.getEvent().user(expectedUser);
             context.getEvent().detail(PhoneConstants.FIELD_PHONE_NUMBER, PhoneNumberMask.tail(phoneNumber));
             context.getEvent().error(Errors.DIFFERENT_USER_AUTHENTICATING);
-            context.challenge(challenge(context, template, USER_NOT_EXISTS, formData, beforeRender));
+            String error = StringUtils.isBlank(code) ? PhoneConstants.MISSING_VERIFY_CODE
+                    : PhoneConstants.SMS_CODE_MISMATCH;
+            context.challenge(challenge(context, template, error, formData, beforeRender));
             return;
         }
-        String code = formData.getFirst(PhoneConstants.FIELD_VERIFICATION_CODE);
         if (StringUtils.isBlank(code)) {
             context.challenge(challenge(context, template, PhoneConstants.MISSING_VERIFY_CODE, formData, beforeRender));
             return;
@@ -214,7 +250,7 @@ final class PhoneLoginFormSupport {
         }
 
         //一切OK，返回最终值
-        if (validateUser(context, user, formData, template, beforeRender)) {
+        if (validateUser(context, user, formData, template, beforeRender, requireExpectedUser)) {
             context.success();
         }
     }
