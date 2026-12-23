@@ -43,9 +43,19 @@ class ConfigServiceTest {
         }
     }
 
-    /**
-     * 只按键返回字符串配置的 {@link Config.Scope}；数值和布尔类配置一律返回调用方给的默认值。
-     */
+    @Test
+    @DisplayName("短信窗口与额度必须为正数，不能让配置错误关闭频控或导致无界缓存探测")
+    void invalidSmsLimitsAreRejected() {
+        for (String key : List.of("sendWindowSeconds", "sendIpLimit", "sendSessionLimit")) {
+            for (String value : List.of("0", "-1", "invalid")) {
+                assertThatThrownBy(() -> new ConfigService(scope(Map.of(key, value))))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+        }
+        assertThatThrownBy(() -> new ConfigService(scope(Map.of("sendIpLimit", "1000000"))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private static Config.Scope scope(Map<String, String> values) {
         return (Config.Scope) Proxy.newProxyInstance(
                 ConfigServiceTest.class.getClassLoader(),
@@ -54,7 +64,8 @@ class ConfigServiceTest {
                     case "get" -> args.length == 1
                             ? values.get((String) args[0])
                             : values.getOrDefault((String) args[0], (String) args[1]);
-                    case "getInt", "getLong", "getBoolean" -> args[1];
+                    case "getInt" -> values.containsKey(args[0]) ? Integer.valueOf(values.get(args[0])) : args[1];
+                    case "getLong", "getBoolean" -> args[1];
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
     }

@@ -121,6 +121,9 @@ class SecurityFixesIT {
     static void startKeycloak() throws Exception {
         keycloak = new KeycloakContainer(System.getProperty("keycloak.image", DEFAULT_IMAGE))
                 .withProviderLibsFrom(locateProviderJars())
+                // 各用例共享测试容器出口，单独验证会话维度；IP 额度由 PhoneProviderIT 覆盖。
+                .withEnv("KC_SPI_PHONE_PROVIDER_CONFIG_SEND_IP_LIMIT", "100")
+                .withEnv("KC_SPI_PHONE_PROVIDER_CONFIG_SEND_SESSION_LIMIT", "2")
                 .withCopyFileToContainer(MountableFile.forClasspathResource("areacode.json"), "/areacode.json")
                 .withCopyFileToContainer(MountableFile.forClasspathResource("theme/phone-it"),
                         "/opt/keycloak/themes/phone-it")
@@ -915,6 +918,35 @@ class SecurityFixesIT {
         }
     }
 
+    @Test
+    @DisplayName("登录前同一认证会话换号码受限，新浏览器不受影响")
+    void sendsShareRootAuthenticationSessionLimit() throws Exception {
+        Browser browser = new Browser();
+        assertThat(browser.openLoginPage(PHONE_CLIENT_ID).statusCode()).isEqualTo(200);
+        assertThat(browser.cookies).containsKey("AUTH_SESSION_ID");
+        assertThat(browser.sendSms(0).statusCode()).isEqualTo(200);
+        assertThat(browser.sendSms(1).statusCode()).isEqualTo(200);
+        HttpResponse<String> denied = browser.sendSms(2);
+        assertThat(denied.statusCode()).as(denied.body()).isEqualTo(429);
+        assertThat(JSON.readTree(denied.body()).path("code").asText()).isEqualTo("SMS_SEND_LIMIT_EXCEEDED");
+        Browser other = new Browser();
+        assertThat(other.openLoginPage(PHONE_CLIENT_ID).statusCode()).isEqualTo(200);
+        assertThat(other.sendSms(2).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("登录后发码按已认证的 SSO 会话计数，无需登录流程 Cookie")
+    void signedInSendsUseUserSessionLimit() throws Exception {
+        Browser browser = loginWithSso("peter", "peter-pass");
+        assertThat(browser.cookies).containsKey("KEYCLOAK_IDENTITY");
+        browser.cookies.remove("AUTH_SESSION_ID");
+        assertThat(browser.sendSms(3).statusCode()).isEqualTo(200);
+        assertThat(browser.sendSms(4).statusCode()).isEqualTo(200);
+        HttpResponse<String> denied = browser.sendSms(5);
+        assertThat(denied.statusCode()).as(denied.body()).isEqualTo(429);
+        assertThat(JSON.readTree(denied.body()).path("code").asText()).isEqualTo("SMS_SEND_LIMIT_EXCEEDED");
+    }
+
     // ---------- 号码输入与发送占位 ----------
 
     @Test
@@ -1480,6 +1512,13 @@ class SecurityFixesIT {
 
         void addCookie(String name, String value) {
             cookies.put(name, value);
+        }
+
+        HttpResponse<String> sendSms(int index) throws Exception {
+            String json = JSON.writeValueAsString(Map.of("areaCode", "86", "phoneNumber", "1390000831" + index));
+            return send(HttpRequest.newBuilder(uri("/realms/" + REALM + "/sms/verification-code"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(json)));
         }
 
         HttpResponse<String> get(String path) throws Exception {
