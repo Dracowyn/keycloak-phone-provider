@@ -26,6 +26,10 @@ public class ConfigService implements Provider {
      * Token过期时间
      */
     public final int tokenExpires;
+    /** 按来源限制发送尝试；每个名额独立过期，窗口单位为秒。 */
+    public final int sendWindowSeconds;
+    public final int sendIpLimit;
+    public final int sendSessionLimit;
     /**
      * 默认区号
      */
@@ -62,6 +66,12 @@ public class ConfigService implements Provider {
     public ConfigService(Config.Scope config) {
         this.senderService = config.get("senderService", "dummy");
         this.tokenExpires = config.getInt("tokenExpires", 300);
+        this.sendWindowSeconds = config.getInt("sendWindowSeconds", 300);
+        if (sendWindowSeconds <= 0) {
+            throw new IllegalArgumentException("send-window-seconds 必须为正整数");
+        }
+        this.sendIpLimit = sendLimit(config, "sendIpLimit", 20);
+        this.sendSessionLimit = sendLimit(config, "sendSessionLimit", 5);
         this.defaultAreaCode = config.getInt("defaultAreacode", 86);
         this.areaCodeConfig = config.get("areacodeConfig", "./areacode.json");
         this.areaLocked = config.getBoolean("areaLocked", false);
@@ -70,6 +80,15 @@ public class ConfigService implements Provider {
         this.locationAppcode = config.get("locationAppcode", null);
         this.locationBlackList = config.get("locationBlackList", null);
         this.allowedWriteClients = parseAllowedWriteClients(config.get("allowedWriteClients"));
+    }
+
+    private static int sendLimit(Config.Scope config, String key, int defaultLimit) {
+        int limit = config.getInt(key, defaultLimit);
+        // 一个名额对应一个一次性对象，限制单次请求最多探测的槽数。
+        if (limit < 1 || limit > 100) {
+            throw new IllegalArgumentException(key + " 必须是 1 到 100 之间的整数");
+        }
+        return limit;
     }
 
     /**

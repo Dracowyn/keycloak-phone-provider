@@ -197,7 +197,7 @@ public class TokenCodeResource {
         try {
             result = session.getProvider(PhoneMessageService.class).sendTokenCode(phoneNumber, tokenCodeType);
         } catch (ForbiddenException e) {
-            // 一小时内发送次数超过上限（防滥用）
+            // 号码、IP、会话超限共用同一响应，不向调用方透露命中的维度。
             eventBuilder.detail("result", "failure")
                     .detail("error_code", "SMS_SEND_LIMIT_EXCEEDED")
                     .detail("error_message", e.getMessage())

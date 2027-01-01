@@ -133,6 +133,9 @@ spi-message-sender-service-aliyun-DEFAULT_SIGNNAME=<短信签名>
 | --- | --- | --- |
 | `spi-phone-provider-config-sender-service` | `dummy` | 短信发送 provider ID；生产显式设为 `aliyun` 并部署对应 jar；忽略大小写，不回退 |
 | `spi-phone-provider-config-token-expires` | `300` | 验证码有效期，秒 |
+| `spi-phone-provider-config-send-window-seconds` | `300` | 短信发送滚动窗口，单位秒，正整数 |
+| `spi-phone-provider-config-send-ip-limit` | `20` | 同一 realm、同一客户端 IP 在窗口内的发送尝试上限，1～100 |
+| `spi-phone-provider-config-send-session-limit` | `5` | 同一 realm、同一登录会话或登录前根认证会话在窗口内的发送尝试上限，1～100 |
 | `spi-phone-provider-config-default-areacode` | `86` | 返回前端的默认区号；注意是 `areacode`，不是 `area-code` |
 | `spi-phone-provider-config-areacode-config` | `./areacode.json` | 区号许可列表路径；文件必须存在 |
 | `spi-phone-provider-config-area-locked` | `false` | 返回前端的区号锁定标记；服务端仍按列表校验请求区号，不强制等于默认值 |
@@ -412,14 +415,14 @@ curl -X POST '<base-url>/realms/<realm>/protocol/openid-connect/token' \
 | 人机验证选型 | 安装并确认实际选中实现；腾讯四个必填键、极验 ID/密钥、reCAPTCHA secret 全部配齐，缺项会一律拒绝；多个模块并存须用 `spi-captcha-service--provider` 指定其一并重新 `kc.sh build`；未部署任何实现时跳过人机验证 |
 | 故障放行策略 | 腾讯 `allow-disaster-ticket`、`fallback-on-error` 与极验 `fallback_on_error`（v3、v4 共用）默认都不放行；开启任一项都意味着故障或伪造票据时跳过人机验证，只在已有短信侧频控时开启 |
 | 客户端密钥 | 已启用的机密客户端凭正确 `client_id` + `client_secret` 可豁免人机验证失败结果，secret 只能放可信后端；**已有登录 Cookie 并不自动豁免人机验证** |
-| 反向代理与真实 IP | 人机验证把 Keycloak 连接的 `remoteAddr` 发给厂商；按 [Keycloak 26.8.1 代理指南](https://github.com/keycloak/keycloak/blob/26.8.1/docs/guides/server/reverseproxy.adoc)配置可信代理，并由代理覆盖转发头，避免伪造或全变为代理 IP |
+| 反向代理与真实 IP | 短信频控与人机验证只取 Keycloak 连接的 `remoteAddr`。按 [代理指南](https://www.keycloak.org/server/reverseproxy) 配置 `proxy-headers`、`proxy-trusted-addresses`，只信任直连反代。反代须只从可信 CDN 节点接收真实 IP，覆盖外来转发头；上线前确认不同来源没有被算成同一个代理 IP。 |
 | 区号文件 | `areacode.json` 已放到配置路径、进程可读、内容有效；`GET /sms` 返回许可列表 |
 | 主题与资料 | `phone` 已单独部署，补齐 `smsOtpPhoneNumberMismatch` 文案，必填字段与各流程一致 |
 | User Profile | 如声明 `phoneNumber` / `phoneNumberVerified`，两者都只给管理员编辑权限，未托管属性策略不设为启用，不加格式校验器；见 [User Profile 属性声明](#user-profile-属性声明)。用户一旦能编辑这两个属性，Keycloak 自带的 Account REST（任意客户端、令牌带 `manage-account` 即可调用）就能绕开插件的客户端白名单直接改号并保持已验证 |
 | 写接口白名单客户端 | `allowed-write-clients` 里的客户端不要开启密码直授（Direct access grants）：默认直授流程不含插件的短信 MFA，只凭密码就能拿到可换绑、解绑号码的令牌。启用了旧版 token-exchange 时，不要授予交换到白名单客户端的权限，否则交换出的令牌 `azp` 就是白名单客户端 |
 | 换绑解绑与短信 MFA | 当前换绑、解绑不要求二次验证：持白名单客户端有效令牌即可把号码换走或解绑，从而移走或删除短信第二因子（解绑另要求邮箱已验证）。令牌泄露的影响按此评估；近期认证或旧号码验证计划在后续版本加入 |
 | 数据库迁移 | 验证码表为 `PHONE_MESSAGE_TOKEN_CODE`；`ATTEMPTS` 由 Liquibase `token-code-attempts` 自动迁移，有列存在前置检查，无需手工加列；按数据库变更流程备份与观察启动日志 |
-| 短信防滥用 | 不把现有小时记录阈值当作严格“每号码每类型每小时最多 3 次”；实际 `>3` 边界与成功消费清记录的影响见 [API.md](./API.md#频控与验证码生命周期) |
+| 短信防滥用 | 五类发码和 MFA 自动发送共享来源额度。按共享出口、可信后端的正常流量调整 IP 上限和窗口；多节点须共享 Keycloak 一次性对象缓存。号码冷却、小时记录与来源额度的区别见 [API.md](./API.md#频控与验证码生命周期)。 |
 
 ## 开发
 
