@@ -49,7 +49,7 @@
 
 发送时，正确的 `client_id` 与 `client_secret` 可使人机验证的失败结果不再阻止发送。自 2.2.1 起只认当前 realm 中**已启用的机密客户端**（非公共客户端）且 `validateSecret` 成功；部署时应只在可信后端保存和使用机密客户端密钥，绝不可把密钥发给浏览器。**人机验证方法仍先被调用**，这不是“不调用第三方验证服务”的保证，也不会绕过号码、区号、用户、频控或发送商检查。
 
-**已登录会话不会自动跳过人机验证**：三种实现收到 `AuthResult` 后只是取得用户 ID，仍会执行各自的参数和校验逻辑。没有部署任何 `CaptchaService` 时发送资源跳过人机验证。**部署了就必须生效**：极验缺少 `id` / `key`、腾讯缺少四项必填键之一、reCAPTCHA 缺少 `secret`（空白也算缺失）时人机验证一律不通过，返回 `CAPTCHA_REQUIRED`，启动时各打一条 ERROR；部署了多个人机验证模块却没用 `spi-captcha-service--provider` 指定默认服务商时，发送资源同样拒绝并打 ERROR。以上情况受信机密客户端仍可凭密钥通过。部署检查见 [README](README.md)。
+**已登录会话不会自动跳过人机验证**。没有部署任何 `CaptchaService` 时发送资源跳过人机验证。**部署了就必须生效**：极验缺少 `id` / `key`、腾讯缺少四项必填键之一、reCAPTCHA 缺少 `secret` 或 `allowed-hostnames`、`min-score` 配置非法时人机验证一律不通过，返回 `CAPTCHA_REQUIRED`，启动时各打一条 ERROR；部署了多个人机验证模块却没用 `spi-captcha-service--provider` 指定默认服务商时，发送资源同样拒绝并打 ERROR。以上情况受信机密客户端仍可凭密钥通过。部署检查见 [README](README.md)。
 
 ### 统一错误格式
 
@@ -154,7 +154,7 @@ curl '<base-url>/realms/<realm>/sms'
 | 极验 v3 | `geetest_challenge`、`geetest_validate`、`geetest_seccode` | 极验 v3 SDK 二次验证结果；配置 `version=3`（默认） |
 | 极验 v4 | `captcha_output`、`gen_time`、`lot_number`、`pass_token` | 极验 v4 SDK 结果；配置 `version=4` |
 | 腾讯云 | `ticket`、`randstr` | 腾讯云 SDK 结果；完整后端配置下两项均须存在 |
-| reCAPTCHA | `g-recaptcha-response` | reCAPTCHA 前端结果令牌；后端使用配置的 secret 向验证服务提交 |
+| reCAPTCHA | `g-recaptcha-response` | reCAPTCHA 前端结果令牌；后端按 siteverify 返回的 `hostname` 和 v3 `score` 校验，不接受前端自报的域名或分数 |
 
 服务端通过 `session.getProvider(CaptchaService.class)` 取得当前实现，不根据某个请求里出现了哪个厂商字段自动切换实现。人机验证配置键及选择方式见 [README](README.md)。
 
@@ -537,6 +537,8 @@ GET <base-url>/realms/<realm>/recaptcha/code
 ```
 
 这不是可直接初始化 reCAPTCHA 前端的完整配置。后端校验读取 `g-recaptcha-response`，前端站点密钥及组件初始化需在自己的集成中提供；不要假设该接口已完成前后端适配。配置处理抛异常时仍走上述 `500 INTERNAL_ERROR`。该资源支持 OPTIONS，**没有 POST 方法**；框架对不支持方法的响应不属于 `ErrorCode` 业务错误。
+
+发码时，siteverify 必须返回 HTTP 200、布尔值 `success=true` 和白名单中的完整 `hostname`（忽略大小写）。有 `score` 时必须是 0～1 的数字且不低于 `min-score`（默认 0.5）。显式配置了阈值，或响应含 v3 `action` 时，缺少分数也拒绝；否则兼容无分数的 v2。校验不通过沿用 `400 CAPTCHA_REQUIRED`，不返回分数或允许的主机名。详见 [reCAPTCHA 配置](./README.md#recaptcha)。
 
 ## OIDC 直授换取令牌
 
