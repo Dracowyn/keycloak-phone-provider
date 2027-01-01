@@ -41,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class PhoneProviderIT {
 
-    private static final String DEFAULT_IMAGE = "quay.io/keycloak/keycloak:26.8.2";
+    private static final String DEFAULT_IMAGE = "quay.io/keycloak/keycloak:26.8.4";
     private static final Pattern CODE_IN_LOG = Pattern.compile(">>>\\s*([0-9]{4,8})");
     /** 受信后端客户端：已启用的机密客户端，凭密钥可免人机验证。 */
     private static final String BACKEND_CLIENT_ID = "phone-it-backend";

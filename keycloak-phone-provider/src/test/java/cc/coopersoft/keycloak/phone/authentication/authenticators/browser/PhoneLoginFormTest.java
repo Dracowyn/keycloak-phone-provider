@@ -8,6 +8,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.keycloak.authentication.AuthenticationFlowContext;
+import org.keycloak.authentication.Authenticator;
 import org.keycloak.events.Details;
 import org.keycloak.events.Errors;
 import org.keycloak.events.EventBuilder;
@@ -68,21 +69,26 @@ class PhoneLoginFormTest {
     }
 
     @Test
-    @DisplayName("登录页：忘记密码页选中的用户没有验证过凭据，回到登录页时清掉，不按他锁定")
-    void authenticateClearsUserChosenOnResetPassword() {
-        Harness h = new Harness();
-        h.user = h.newUser("sam", OWN_PHONE);
-        h.authNotes.put(RESET_CREDENTIAL_USER_CHOSEN, "true");
+    @DisplayName("从忘记密码页返回时，短信表单和混合表单只重置流程，不锁定用户或准备通行密钥")
+    void authenticateResetsFlowAfterResetPasswordSelection() {
+        PhoneOrPasswordLoginForm mixedForm = new PhoneOrPasswordLoginForm() {
+            @Override
+            protected boolean isConditionalPasskeysEnabled(UserModel currentUser) {
+                throw new AssertionError("重置流程时不应检查通行密钥");
+            }
+        };
+        for (Authenticator authenticator : List.of(form, mixedForm)) {
+            Harness h = new Harness();
+            h.user = h.newUser("sam", OWN_PHONE);
+            h.authNotes.put(RESET_CREDENTIAL_USER_CHOSEN, "true");
 
-        form.authenticate(h.context);
+            authenticator.authenticate(h.context);
 
-        assertThat(h.user).isNull();
-        assertThat(h.authNotes)
-                .doesNotContainKey(RESET_CREDENTIAL_USER_CHOSEN)
-                .doesNotContainKey(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
-        assertThat(h.formAttributes)
-                .doesNotContainKey(LoginFormsProvider.USERNAME_HIDDEN)
-                .doesNotContainKey(LoginFormsProvider.REGISTRATION_DISABLED);
+            assertThat(h.results).containsExactly("resetFlow");
+            assertThat(h.authNotes).doesNotContainKey(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
+            assertThat(h.formAttributes).isEmpty();
+            assertThat(h.template).isNull();
+        }
     }
 
     @Test
@@ -310,9 +316,6 @@ class PhoneLoginFormTest {
                 case "setUser":
                     user = (UserModel) args[0];
                     return null;
-                case "clearUser":
-                    user = null;
-                    return null;
                 case "getAuthenticationSession":
                     return authSession;
                 case "getEvent":
@@ -323,6 +326,7 @@ class PhoneLoginFormTest {
                     AuthenticationExecutionModel execution = new AuthenticationExecutionModel();
                     execution.setId("execution-id");
                     return execution;
+                case "resetFlow":
                 case "challenge":
                 case "success":
                 case "attempted":
