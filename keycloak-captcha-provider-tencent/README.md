@@ -1,195 +1,159 @@
-# Keycloak 腾讯云验证码提供者
+# Keycloak 腾讯云验证码模块
 
-这是一个为Keycloak手机验证码提供者项目集成腾讯云验证码服务的模块。
+`keycloak-captcha-provider-tencent` 为 `keycloak-phone-provider` 提供腾讯云验证码 2.0（`DescribeCaptchaResult`）后端校验与前端配置接口。整体部署流程、频控与安全边界见根目录 [README.md](../README.md) 与 [API.md](../API.md)。
 
-## 功能特性
+## 能力与依赖
 
-- 支持腾讯云验证码2.0版本
-- 支持多种验证码类型（滑块、文字点选、图形点选等）
-- 完整的后端验证逻辑
-- 提供REST API供前端获取验证码配置
-- 支持通过配置文件灵活切换验证码服务提供者
-
-## 依赖关系
-
-本模块依赖：
-- `keycloak-phone-provider` 核心模块（提供SPI接口）
-- 腾讯云验证码Java SDK (`tencentcloud-sdk-java-captcha`)
-- Keycloak 25.x
+- **SPI 注册**：实现 `CaptchaServiceProviderFactory`（provider ID：`tencent`）与 `RealmResourceProviderFactory`（资源路径前缀：`tencent`）。
+- **依赖与运行环境**：
+  - `keycloak-phone-provider` 核心模块（需一并部署）
+  - `com.tencentcloudapi:tencentcloud-sdk-java-captcha`（3.2.29；fat jar 已排除 Keycloak 运行时自带的 `gson`、`commons-lang3`、`commons-io`、`commons-logging`）
+  - Keycloak 26.x（当前基线 26.8.4，Java 17 编译目标，推荐 Java 21 运行）
 
 ## 配置说明
 
-### Keycloak 25 配置方式
-
-Keycloak 25基于Quarkus架构，提供三种配置方式：
-
-#### 1. 使用 keycloak.conf 配置文件（推荐）
-
-在 `conf/keycloak.conf` 中添加：
+### 1. `conf/keycloak.conf`（推荐）
 
 ```properties
-# 设置默认的验证码服务提供者为腾讯云
-spi-captcha-service-provider=tencent
+# 四个必填项（缺任一项或为空白时，启动打 ERROR，运行时校验一律拒绝）
+spi-captcha-service-tencent-secret-id=<腾讯云SecretId>
+spi-captcha-service-tencent-secret-key=<腾讯云SecretKey>
+spi-captcha-service-tencent-captcha-app-id=<验证码应用ID>
+spi-captcha-service-tencent-app-secret-key=<验证码应用密钥>
 
-# 配置腾讯云验证码服务
-spi-captcha-service-tencent-secret-id=YOUR_SECRET_ID
-spi-captcha-service-tencent-secret-key=YOUR_SECRET_KEY
-spi-captcha-service-tencent-captcha-app-id=YOUR_CAPTCHA_APP_ID
-spi-captcha-service-tencent-app-secret-key=YOUR_APP_SECRET_KEY
-
-# 旧captchaType配置不再控制请求；协议固定使用9，非"9"值仅告警
-# spi-captcha-service-tencent-captcha-type=9
-# 可选配置
+# 可选项（以下为默认值）
 spi-captcha-service-tencent-endpoint=captcha.tencentcloudapi.com
+spi-captcha-service-tencent-allow-disaster-ticket=false
 spi-captcha-service-tencent-fallback-on-error=false
+
+# 仅在 providers/ 同时部署了多个人机验证模块时才需要显式指定默认实现（注意是双连字符 --）
+# spi-captcha-service--provider=tencent
 ```
 
-#### 2. 使用环境变量
-
-适合Docker/Kubernetes等容器化部署：
+### 2. 环境变量
 
 ```bash
-export KC_SPI_CAPTCHA_SERVICE_PROVIDER=tencent
-export KC_SPI_CAPTCHA_SERVICE_TENCENT_SECRET_ID=YOUR_SECRET_ID
-export KC_SPI_CAPTCHA_SERVICE_TENCENT_SECRET_KEY=YOUR_SECRET_KEY
-export KC_SPI_CAPTCHA_SERVICE_TENCENT_CAPTCHA_APP_ID=YOUR_CAPTCHA_APP_ID
-export KC_SPI_CAPTCHA_SERVICE_TENCENT_APP_SECRET_KEY=YOUR_APP_SECRET_KEY
+export KC_SPI_CAPTCHA_SERVICE_TENCENT_SECRET_ID=<腾讯云SecretId>
+export KC_SPI_CAPTCHA_SERVICE_TENCENT_SECRET_KEY=<腾讯云SecretKey>
+export KC_SPI_CAPTCHA_SERVICE_TENCENT_CAPTCHA_APP_ID=<验证码应用ID>
+export KC_SPI_CAPTCHA_SERVICE_TENCENT_APP_SECRET_KEY=<验证码应用密钥>
 
-# 旧captchaType配置不再控制请求；协议固定使用9，非"9"值仅告警
-# export KC_SPI_CAPTCHA_SERVICE_TENCENT_CAPTCHA_TYPE=9
+# 可选
+export KC_SPI_CAPTCHA_SERVICE_TENCENT_ENDPOINT=captcha.tencentcloudapi.com
+export KC_SPI_CAPTCHA_SERVICE_TENCENT_ALLOW_DISASTER_TICKET=false
+export KC_SPI_CAPTCHA_SERVICE_TENCENT_FALLBACK_ON_ERROR=false
+
+# 多个人机验证模块并存时指定默认实现（双连字符对应双下划线 __）
+# export KC_SPI_CAPTCHA_SERVICE__PROVIDER=tencent
 ```
 
-#### 3. 使用启动命令参数
-
-适合临时配置或测试：
+### 3. 启动命令参数
 
 ```bash
-bin/kc.sh start \
-  --spi-captcha-service-provider=tencent \
-  --spi-captcha-service-tencent-secret-id=YOUR_SECRET_ID \
-  --spi-captcha-service-tencent-secret-key=YOUR_SECRET_KEY \
-  --spi-captcha-service-tencent-captcha-app-id=YOUR_CAPTCHA_APP_ID \
-  --spi-captcha-service-tencent-app-secret-key=YOUR_APP_SECRET_KEY
-  # 无需配置 captchaType：请求协议固定使用9，旧配置为非"9"值时仅告警
+"$KEYCLOAK_HOME/bin/kc.sh" start \
+  --spi-captcha-service-tencent-secret-id=<腾讯云SecretId> \
+  --spi-captcha-service-tencent-secret-key=<腾讯云SecretKey> \
+  --spi-captcha-service-tencent-captcha-app-id=<验证码应用ID> \
+  --spi-captcha-service-tencent-app-secret-key=<验证码应用密钥>
 ```
 
-### 配置参数说明
+> 多个人机验证模块并存时，`spi-captcha-service--provider` 属于构建期选项，修改后须重新执行 `kc.sh build`。若只部署了本模块，不需要配置该项。
 
-| 参数名 | 必填 | 说明 | 默认值 |
-|--------|------|------|--------|
-| `secretId` | 是 | 腾讯云API密钥ID | 无 |
-| `secretKey` | 是 | 腾讯云API密钥Key | 无 |
-| `captchaAppId` | 是 | 验证码应用ID（在腾讯云控制台创建） | 无 |
-| `appSecretKey` | 是 | 验证码应用密钥 | 无 |
-| `captchaType` | 否 | 旧配置不再控制请求；DescribeCaptchaResult 协议必填固定值为9，非"9"旧配置仅告警（包括非数字） | 固定9 |
-| `endpoint` | 否 | API端点 | captcha.tencentcloudapi.com |
-| `fallbackOnError` | 否 | API错误时是否放行验证 | false |
+### 配置键一览
 
-**注意**: 
-- 验证码类型（滑块、文字点选、图形点选等）在腾讯云控制台创建验证码应用时配置
-- `CaptchaType=9` 是 DescribeCaptchaResult 协议必填固定值，不是滑块、文字点选等类型枚举
-- 无论是否保留旧 `captchaType` 配置，请求始终发送9；未配置或值为"9"不告警，其他值仅告警，不影响请求参数
+| 配置键（`keycloak.conf`） | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `spi-captcha-service-tencent-secret-id` | 是 | 无 | 腾讯云 API SecretId |
+| `spi-captcha-service-tencent-secret-key` | 是 | 无 | 腾讯云 API SecretKey |
+| `spi-captcha-service-tencent-captcha-app-id` | 是 | 无 | 验证码应用 ID，须可解析为长整数（`Long`） |
+| `spi-captcha-service-tencent-app-secret-key` | 是 | 无 | 验证码应用密钥 |
+| `spi-captcha-service-tencent-endpoint` | 否 | `captcha.tencentcloudapi.com` | 腾讯云验证码 API endpoint |
+| `spi-captcha-service-tencent-allow-disaster-ticket` | 否 | `false` | 在同时提交非空 `ticket` 与 `randstr` 的前提下，是否放行前端 SDK 加载失败时本地生成的 `trerror_`、`terror_` 前缀容灾票据。设为 `true` 时启动打 WARN，任何人都能构造匹配前缀绕过人机验证，只在已有短信侧频控时按需开启 |
+| `spi-captcha-service-tencent-fallback-on-error` | 否 | `false` | 仅对调用腾讯云接口抛出的 `TencentCloudSDKException` 生效，决定是否放行。`captchaAppId` 格式非法（`NumberFormatException`）一律拒绝，且与容灾票据开关相互独立 |
+| `spi-captcha-service-tencent-captcha-type` | 否（已废弃） | 协议固定 `9` | 旧配置不再控制请求参数，`DescribeCaptchaResult` 固定传 `CaptchaType=9`。未配置或为 `9` 不告警，其他值（含非数字）仅在运行时校验触发时打 WARN |
 
-### 切换验证码服务
+**行为边界：**
+- **必填项 fail-closed**：四个必填键缺任一项（未配置或空白）时，启动记录 ERROR，校验一律返回不通过（发码接口返回 `CAPTCHA_REQUIRED`，已启用的机密客户端凭密钥豁免除外）。
+- **验证码类型在腾讯云控制台配置**：滑块、文字点选、图形点选等由验证码应用自身决定，`CaptchaType=9` 是接口协议固定值，不是类型枚举。
+- **多模块切换**：与 `geetest`、`recaptcha` 并存时，通过 `spi-captcha-service--provider=<tencent|geetest|recaptcha>` 选定默认实现并重新执行 `kc.sh build`。未指定时发送接口拒绝请求，配置接口返回 500。
 
-要切换到不同的验证码服务提供者，只需修改 `spi-captcha-service-provider` 配置：
+## 构建与部署
 
-- 使用腾讯云：`spi-captcha-service-provider=tencent`
-- 使用Google reCAPTCHA：`spi-captcha-service-provider=recaptcha`
-- 使用极验：`spi-captcha-service-provider=geetest`
-
-## 构建部署
-
-### 构建项目
+在仓库根目录执行构建（不要单独进子目录直接 `mvn package`，除非本地仓库已安装父 POM 与核心模块）：
 
 ```bash
-# 在项目根目录执行
-mvn clean package -DskipTests
+# 全量构建全部模块
+mvn -B clean package
 
-# 或者只构建本模块
-cd keycloak-captcha-provider-tencent
-mvn clean package
+# 或只构建核心模块与本模块
+mvn -B -pl keycloak-captcha-provider-tencent -am package
 ```
 
-### 部署到Keycloak
+构建产物会汇总到根目录的 `target/providers/`。将核心模块与本模块复制到 Keycloak 并重建：
 
-1. 将生成的JAR文件复制到Keycloak的providers目录：
-   ```bash
-   cp target/providers/keycloak-captcha-provider-tencent.jar $KEYCLOAK_HOME/providers/
-   ```
-
-2. 重启Keycloak或执行build命令：
-   ```bash
-   bin/kc.sh build
-   bin/kc.sh start
-   ```
-
-## API端点
-
-前端可以通过以下REST API获取验证码配置：
-
-```
-GET /realms/{realm}/tencent/code
+```bash
+cp target/providers/keycloak-phone-provider.jar "$KEYCLOAK_HOME/providers/"
+cp target/providers/keycloak-captcha-provider-tencent.jar "$KEYCLOAK_HOME/providers/"
+"$KEYCLOAK_HOME/bin/kc.sh" build
 ```
 
-返回格式：
+## REST 接口与验证流程
+
+### 获取前端配置
+
+支持 `GET`、`POST`、`OPTIONS`，不强制登录。CORS 按当前客户端 `Web Origins` 通配匹配（无客户端上下文或来源不匹配时不输出 CORS 头，且不设置 `Access-Control-Allow-Credentials`，详见 [API.md](../API.md#共用认证方法与-cors)）：
+
+```http
+GET <base-url>/realms/<realm>/tencent/code
+POST <base-url>/realms/<realm>/tencent/code
+```
+
+配置齐全时返回 HTTP 200：
+
 ```json
-{
-  "success": 1,
-  "captchaAppId": "YOUR_CAPTCHA_APP_ID"
-}
+{"type":"tencent","captchaAppId":"<腾讯云应用ID>"}
 ```
 
-## 前端集成
+任一必填键缺失或为空白时，接口仍返回 HTTP 200，但会省略 `captchaAppId`：
 
-前端需要：
+```json
+{"type":"tencent"}
+```
 
-1. 调用API获取CaptchaAppId
-2. 加载腾讯云验证码SDK
-3. 初始化验证码组件
-4. 用户完成验证后获取 `ticket` 和 `randstr`
-5. 将 `ticket` 和 `randstr` 提交到后端进行验证
+前端应检查 `captchaAppId` 是否存在，不能只判断 HTTP 状态码。该接口读取当前默认的 `CaptchaService`，不会仅因请求 `/tencent/code` 就自动切换到本模块。
 
-详细的前端集成步骤请参考[腾讯云验证码文档](https://cloud.tencent.com/document/product/1110/36334)。
-
-## 验证流程
+### 端到端校验流程
 
 ```mermaid
 sequenceDiagram
     participant Frontend as 前端
     participant Keycloak as Keycloak
-    participant Tencent as 腾讯云API
+    participant Tencent as 腾讯云 API
 
-    Frontend->>Keycloak: 1. 获取验证码配置
-    Keycloak-->>Frontend: 2. 返回CaptchaAppId
-    Frontend->>Frontend: 3. 初始化验证码组件
-    Frontend->>Frontend: 4. 用户完成验证
-    Frontend->>Keycloak: 5. 提交ticket和randstr
-    Keycloak->>Tencent: 6. 调用DescribeCaptchaResult验证
-    Tencent-->>Keycloak: 7. 返回验证结果
-    Keycloak-->>Frontend: 8. 返回业务结果
+    Frontend->>Keycloak: 1. GET/POST /realms/<realm>/tencent/code
+    Keycloak-->>Frontend: 2. 返回 {"type":"tencent","captchaAppId":"..."}
+    Frontend->>Frontend: 3. 加载腾讯云验证码 SDK 并完成交互
+    Frontend->>Keycloak: 4. 随发码请求提交 ticket 与 randstr
+    Keycloak->>Tencent: 5. 调用 DescribeCaptchaResult（CaptchaType=9，带客户端 remoteAddr）
+    Tencent-->>Keycloak: 6. 返回 CaptchaCode（1 为通过）
+    Keycloak-->>Frontend: 7. 继续区号、用户与频控检查并返回结果；未通过返回 CAPTCHA_REQUIRED
 ```
 
-## 技术实现
+前端 SDK 加载失败时生成的容灾票据处理规则与风险说明见 [API.md#腾讯云验证码容灾票据](../API.md#腾讯云验证码容灾票据)。
 
-本模块包含以下核心组件：
+## 核心类
 
-- **TencentCaptchaServiceImpl**: 核心服务实现，处理验证码验证逻辑
-- **TencentCaptchaServiceProviderFactory**: 服务提供者工厂
-- **TencentCaptchaResource**: REST资源，提供HTTP端点
-- **TencentCaptchaResourceProvider**: 资源提供者
-- **TencentCaptchaResourceProviderFactory**: 资源提供者工厂
+均位于 `cc.coopersoft.keycloak.phone.providers.captcha.tencent`：
+
+- `TencentCaptchaServiceImpl`：校验 `ticket` 与 `randstr`、识别容灾票据，调用 `DescribeCaptchaResult` 并提供前端配置。
+- `TencentCaptchaServiceProviderFactory`：SPI 工厂，启动时校验必填项并对 `allowDisasterTicket=true` 打 WARN。
+- `TencentCaptchaResource` / `TencentCaptchaResourceProvider` / `TencentCaptchaResourceProviderFactory`：暴露 `/realms/<realm>/tencent/code`（`GET`、`POST`、`OPTIONS`）。
 
 ## 参考文档
 
+- [根目录 README.md](../README.md) 与 [API.md](../API.md)
+- [腾讯云验证码控制台](https://console.cloud.tencent.com/captcha)（配置交互类型、应用域名白名单并获取 `CaptchaAppId` / `AppSecretKey`）
+- [腾讯云 API 密钥管理](https://console.cloud.tencent.com/cam/capi)（获取 `SecretId` / `SecretKey`）
 - [腾讯云验证码产品文档](https://cloud.tencent.com/document/product/1110/36334)
-- [腾讯云Java SDK文档](https://cloud.tencent.com/document/sdk/Java)
-- [Keycloak SPI开发指南](https://www.keycloak.org/docs/latest/server_development/)
-
-## 许可证
-
-与父项目保持一致
-
-## 作者
-
-根据现有的 recaptcha 和 geetest 模块参考实现
+- [腾讯云 Java SDK 文档](https://cloud.tencent.com/document/sdk/Java)
+- [Keycloak SPI 开发指南](https://www.keycloak.org/docs/latest/server_development/)
