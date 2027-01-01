@@ -75,6 +75,7 @@ public class PhoneMessageServiceImpl implements PhoneMessageService {
      * 访问短信验证码过期时间
      */
     private final int tokenExpiresIn;
+    private final SmsSendRateLimiter rateLimiter;
 
     /**
      * 是否启用号码归属地检测
@@ -107,6 +108,8 @@ public class PhoneMessageServiceImpl implements PhoneMessageService {
                 .stream().filter(s -> s.equalsIgnoreCase(configuredService))
                 .findFirst().orElse("");
         this.tokenExpiresIn = config.getTokenExpires();
+        this.rateLimiter = new SmsSendRateLimiter(config.getSendWindowSeconds(), config.getSendIpLimit(),
+                config.getSendSessionLimit());
         this.locationEnable = config.isLocationEnable();
         this.locationAppcode = config.getLocationAppcode();
         this.locationBlackList = config.getLocationBlackList();
@@ -168,6 +171,10 @@ public class PhoneMessageServiceImpl implements PhoneMessageService {
 
         MessageSendResult result;
         try {
+            // 先排除号码冷却和在途重发，再为本次发送尝试计数。拒绝同样走下方的号码占位释放。
+            if (!rateLimiter.tryAcquire(session)) {
+                throw new ForbiddenException("SMS send limit exceeded");
+            }
             result = sendReserved(phoneNumber, type);
         } catch (Throwable e) {
             reservation.release();

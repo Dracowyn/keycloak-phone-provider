@@ -23,8 +23,6 @@ import jakarta.ws.rs.core.Response;
 import java.util.Optional;
 import java.util.Set;
 
-import static org.keycloak.authentication.authenticators.resetcred.ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN;
-
 public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator implements Authenticator {
 
     public static final String PHONE_LOGIN_FORM_TPL = "login.ftl";
@@ -154,12 +152,11 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
      */
     private void phonePasswordLogin(AuthenticationFlowContext context, UserModel user, String input,
                                     MultivaluedMap<String, String> formData) {
-        context.clearUser();
         context.getEvent().detail(Details.USERNAME, input);
         // 真实用户名不许写进 ATTEMPTED_USERNAME：忘记密码页用它预填账号，USERNAME_HIDDEN 等页面状态会直接显示它
         context.getAuthenticationSession().setAuthNote(ATTEMPTED_USERNAME, input);
 
-        if (!validatePassword(context, user, formData, true)) {
+        if (!validatePassword(context, user, formData, false)) {
             recordPhonePasswordFailure(context, user);
             return;
         }
@@ -200,37 +197,20 @@ public class PhoneOrPasswordLoginForm extends AbstractUsernameFormAuthenticator 
 
     @Override
     public void authenticate(AuthenticationFlowContext context) {
-        // 忘记密码页选中的用户没有验证任何凭据，若继续按他渲染会泄露其 passkey 情况与凭据 ID；
-        // 与 Keycloak 原生密码表单一致，进入登录页前先清掉。
-        clearUserIfComingFromResetPassword(context);
+        if (PhoneLoginFormSupport.resetUserIfComingFromResetPassword(context)) {
+            return;
+        }
         if (context.getUser() != null && alreadyAuthenticatedUsingPasswordlessCredential(context)) {
             // 本流程中已经用 passkey 完成认证，不再要求密码
             context.success();
             return;
         }
-        if (context.getUser() != null) {
-            // 前一步（如提示重新登录时的 CookieAuthenticator）已经确定用户：锁定登录页，后续只认这个用户
-            LoginFormsProvider form = context.form();
-            form.setAttribute(LoginFormsProvider.USERNAME_HIDDEN, true);
-            form.setAttribute(LoginFormsProvider.REGISTRATION_DISABLED, true);
-            context.getAuthenticationSession().setAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH, "true");
-        } else {
-            context.getAuthenticationSession().removeAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
-        }
+        // 前一步（如提示重新登录时的 CookieAuthenticator）已经确定用户：锁定登录页，后续只认这个用户
+        PhoneLoginFormSupport.lockFormToUserSetBefore(context);
         if (isConditionalPasskeysEnabled(context.getUser())) {
             webauthnAuth.fillContextForm(context);
         }
         PhoneLoginFormSupport.authenticate(context, PHONE_LOGIN_FORM_TPL);
-    }
-
-    /**
-     * 从「忘记密码」页返回登录页时清掉未经验证的选中用户，做法与 Keycloak {@code UsernamePasswordForm} 一致。
-     */
-    private void clearUserIfComingFromResetPassword(AuthenticationFlowContext context) {
-        if ("true".equals(context.getAuthenticationSession().getAuthNote(RESET_CREDENTIAL_USER_CHOSEN))) {
-            context.clearUser();
-            context.getAuthenticationSession().removeAuthNote(RESET_CREDENTIAL_USER_CHOSEN);
-        }
     }
 
     @Override

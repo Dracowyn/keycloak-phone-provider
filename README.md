@@ -44,7 +44,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| Keycloak | 26.x；当前编译与集成测试基线为 26.8.2，其他小版本应在目标环境验证 |
+| Keycloak | 26.x，当前编译与集成测试基线为 26.8.4，其他小版本应在目标环境验证 |
 | Java 编译目标 | Java 17（`release=17`） |
 | Java 运行环境 | 推荐 Java 21；插件的编译目标不替代所选 Keycloak 发行版自身的 JVM 要求 |
 
@@ -133,6 +133,9 @@ spi-message-sender-service-aliyun-DEFAULT_SIGNNAME=<短信签名>
 | --- | --- | --- |
 | `spi-phone-provider-config-sender-service` | `dummy` | 短信发送 provider ID；生产显式设为 `aliyun` 并部署对应 jar；忽略大小写，不回退 |
 | `spi-phone-provider-config-token-expires` | `300` | 验证码有效期，秒 |
+| `spi-phone-provider-config-send-window-seconds` | `300` | 短信发送滚动窗口，单位秒，正整数 |
+| `spi-phone-provider-config-send-ip-limit` | `20` | 同一 realm、同一客户端 IP 在窗口内的发送尝试上限，1～100 |
+| `spi-phone-provider-config-send-session-limit` | `5` | 同一 realm、同一登录会话或登录前根认证会话在窗口内的发送尝试上限，1～100 |
 | `spi-phone-provider-config-default-areacode` | `86` | 返回前端的默认区号；注意是 `areacode`，不是 `area-code` |
 | `spi-phone-provider-config-areacode-config` | `./areacode.json` | 区号许可列表路径；文件必须存在 |
 | `spi-phone-provider-config-area-locked` | `false` | 返回前端的区号锁定标记；服务端仍按列表校验请求区号，不强制等于默认值 |
@@ -204,8 +207,12 @@ spi-message-sender-service-aliyun-DEFAULT_SIGNNAME=<短信签名>
 | 键名 | 默认值 | 说明 |
 | --- | --- | --- |
 | `spi-captcha-service-recaptcha-secret` | 未配置 | 后端向 `https://www.recaptcha.net/recaptcha/api/siteverify` 校验时使用的 secret；前端随发码请求提交 `g-recaptcha-response` |
+| `spi-captcha-service-recaptcha-allowed-hostnames` | 未配置，必填 | 验证码所在页面的主机名，多个用英文逗号分隔，例如 `login.example.org,account.example.org`。不含协议、路径、端口或通配符 |
+| `spi-captcha-service-recaptcha-min-score` | 有分数时 `0.5` | v3 最低分，0～1，等于阈值通过。显式配置后必须返回分数 |
 
-缺少 `secret`（未配置或空白）时人机验证一律不通过，不会向 siteverify 发请求，启动时打 ERROR；受信机密客户端除外。没有可供前端配置接口读取的 siteKey 键，`getFrontendKey` 恒返回空字符串；`GET /recaptcha/code` 只返回 `type`。不要把“有后端校验模块”理解为主题已经完成适配。
+**升级前**，使用 reCAPTCHA 的部署须补齐 `allowed-hostnames`。只接受 siteverify 返回的完整主机名，忽略大小写，不自动包含子域。缺少密钥、白名单为空或分数阈值无效时，启动记录 ERROR，校验一律不通过，不向 siteverify 发请求。受信机密客户端豁免不变。
+
+v3 建议显式设置 `min-score`，这样没有分数的响应也会被拒绝。v2 不配置该键。`GET /recaptcha/code` 仍然只返回 `type`，前端须自行提供 siteKey。
 
 ### 归属地黑名单
 
@@ -281,7 +288,9 @@ spi-phone-provider-config-location-black-list=\u865a\u62df
 
 **通行密钥（passkey）：** 自 2.5.0 起，`Phone Or Password Login Form` 与 Keycloak 自带的 `Username Password Form` 一样支持通行密钥的 conditional UI。realm 开启 passkeys（认证（Authentication）> 策略（Policies）> Webauthn Passwordless Policy 中启用 passkeys）后，登录页首次渲染、密码错误重绘与短信分支出错重绘都带上通行密钥数据，浏览器自动填充或「使用通行密钥」按钮提交的通行密钥由 Keycloak 自带的通行密钥认证器校验，失败计数与原生一致。passkeys 关闭时登录页与各登录分支不变。`Phone Credit Login Form` 不支持通行密钥。主题须渲染 Keycloak 的 conditional UI 部分（`enableWebAuthnConditionalUI` 为真时的隐藏表单 `#webauth`、用户名框 `autocomplete="username webauthn"` 与配套脚本），否则页面上看不到入口。用户要在账户中心注册通行密钥，还需在必需操作（Required actions）里启用 `Webauthn Register Passwordless`；先接好登录页再启用，否则用户能注册却无法用它登录。
 
-**重新登录时锁定用户：** 自 2.5.0 起，流程前一步已经确定用户时（例如客户端带 `prompt=login` 或 `max_age` 要求已登录用户重新登录，`Cookie` 认证器把 SSO 用户放进认证会话），本表单与 Keycloak 原生表单一样锁定该用户：登录页隐藏用户名输入框（`usernameHidden`）、不显示注册入口，密码与通行密钥只认这个用户，输错密码也不会解除锁定；短信分支只接受该用户本人的号码，其他号码在校验验证码之前按「号码不存在」拒绝，不消费验证码。以前输错一次密码后表单就接受其他账户的凭据，只靠 Keycloak 最后的会话检查拒绝。自定义主题在 `usernameHidden` 为真时不必提交用户名。
+**重新登录时锁定用户：** 自 2.5.0 起，流程前一步已经确定用户时（例如客户端带 `prompt=login` 或 `max_age` 要求已登录用户重新登录，`Cookie` 认证器把 SSO 用户放进认证会话），本表单与 Keycloak 原生表单一样锁定该用户：登录页隐藏用户名输入框（`usernameHidden`）、不显示注册入口，密码与通行密钥只认这个用户，输错密码也不会解除锁定；短信分支只接受该用户本人的号码，其他号码不校验验证码就拒绝，不消费验证码，页面提示与本人号码缺验证码或验证码错误时相同（2.5.0 提示「号码不存在」，未发布版本起改为这样，见 [CHANGELOG](./CHANGELOG.md)）。以前输错一次密码后表单就接受其他账户的凭据，只靠 Keycloak 最后的会话检查拒绝。自定义主题在 `usernameHidden` 为真时不必提交用户名。纯短信的 `Phone Credit Login Form` 同样锁定（未发布，见 [CHANGELOG](./CHANGELOG.md)）：登录页带 `usernameHidden` 与 `registrationDisabled`，只接受该用户本人的号码，其他号码的处理与上面的短信分支相同；从忘记密码页返回登录页时不按忘记密码页选中的用户锁定。`login-with-phone.ftl` 在 `usernameHidden` 为真时应隐藏注册入口与「记住我」，号码仍由用户填写。
+
+**记住我：** 两个表单的短信登录与 Keycloak 原生表单一样处理「记住我」（未发布，见 [CHANGELOG](./CHANGELOG.md)）：只有 realm 开启「记住我」（realm 设置（Realm settings）> 登录（Login）> 记住我（Remember me））时，表单字段 `rememberMe=on` 才生效；前一步已确定用户时（重新登录）不改前一步留下的设置。
 
 **暴力破解检测的部署建议：** 本表单的错误密码会计数，知道某人用户名、邮箱或（开启 `phoneAsUsername` 时）已验证号码的人就能故意输错密码把对方锁住，锁定期间对方连短信验证码也登不进来。开启暴力破解检测时，在 realm 设置（Realm settings）> 安全防御（Security defenses）> 暴力破解检测（Brute force detection）把暴力破解模式（Brute Force Mode）设为暂时锁定（Lockout temporarily），不要用永久锁定（Lockout permanently）或先暂时锁定、之后永久锁定（Lockout permanently after temporary lockout）：永久锁定会禁用账户，要等管理员手动启用，用户无法自助恢复。同时在反向代理或网关上按来源 IP 给登录表单的提交（`/realms/<realm>/login-actions/authenticate`）限流；直授流程启用了 `direct-grant-validate-username-phone` 时，token 端点（`/realms/<realm>/protocol/openid-connect/token`）同样限流。
 
@@ -320,6 +329,8 @@ spi-phone-provider-config-location-black-list=\u865a\u62df
 **失败表现：** 号码已被占用、验证码缺失或错误、User Profile 必填项不满足时，注册不能完成。验证码在表单 `validate` 阶段只检查，在 `success` 阶段才消费，其他字段失败不应仅因此重新发码。需要无密码注册时可停用副本中的 `Password Validation`，但必须同时调整主题与资料策略；邮箱分支自身仍要求密码。参数读取器只设置用户属性，不会修改客户端允许的重定向 URI，也不能使不合法的 `redirect_uri` 通过 Keycloak 检查。
 
 ### 重置凭据
+
+Keycloak 26.8.3 起，清除已选用户会重启整个认证流程。升级到 26.8.4 时请同时更新插件，尤其是启用了 `phoneAsUsername` 的环境。两种手机号登录表单从「忘记密码」返回时会重新开始登录，不沿用找回密码时选中的账户。已有有效 SSO 会话或操作令牌指定了用户时，找回密码沿用该用户，跳过选人页面。
 
 **前置条件：** realm 设置（Realm settings）> 登录（Login）开启忘记密码（Forgot password）；主题提供 `login-reset-password-with-phone.ftl`。短信分支用户应有已验证号码；保留邮箱分支时需配好 realm 邮件服务。
 
@@ -407,17 +418,17 @@ curl -X POST '<base-url>/realms/<realm>/protocol/openid-connect/token' \
 | --- | --- |
 | 真实发送商 | 显式配置 `sender-service=aliyun`，已部署对应 jar，模板、签名、权限与真实发送验证通过；不依赖默认 dummy，不假定配置错误会回退 |
 | 不部署 dummy | `providers/` 中没有 `keycloak-sms-provider-dummy.jar`，避免验证码进入 info 日志 |
-| 人机验证选型 | 安装并确认实际选中实现；腾讯四个必填键、极验 ID/密钥、reCAPTCHA secret 全部配齐，缺项会一律拒绝；多个模块并存须用 `spi-captcha-service--provider` 指定其一并重新 `kc.sh build`；未部署任何实现时跳过人机验证 |
+| 人机验证选型 | 安装并确认实际选中实现；腾讯四个必填键、极验 ID/密钥、reCAPTCHA secret 与 allowed-hostnames 全部配齐，缺项会一律拒绝；多个模块并存须用 `spi-captcha-service--provider` 指定其一并重新 `kc.sh build`；未部署任何实现时跳过人机验证 |
 | 故障放行策略 | 腾讯 `allow-disaster-ticket`、`fallback-on-error` 与极验 `fallback_on_error`（v3、v4 共用）默认都不放行；开启任一项都意味着故障或伪造票据时跳过人机验证，只在已有短信侧频控时开启 |
 | 客户端密钥 | 已启用的机密客户端凭正确 `client_id` + `client_secret` 可豁免人机验证失败结果，secret 只能放可信后端；**已有登录 Cookie 并不自动豁免人机验证** |
-| 反向代理与真实 IP | 人机验证把 Keycloak 连接的 `remoteAddr` 发给厂商；按 [Keycloak 26.8.1 代理指南](https://github.com/keycloak/keycloak/blob/26.8.1/docs/guides/server/reverseproxy.adoc)配置可信代理，并由代理覆盖转发头，避免伪造或全变为代理 IP |
+| 反向代理与真实 IP | 短信频控与人机验证只取 Keycloak 连接的 `remoteAddr`。按 [代理指南](https://www.keycloak.org/server/reverseproxy) 配置 `proxy-headers`、`proxy-trusted-addresses`，只信任直连反代。反代须只从可信 CDN 节点接收真实 IP，覆盖外来转发头；上线前确认不同来源没有被算成同一个代理 IP。 |
 | 区号文件 | `areacode.json` 已放到配置路径、进程可读、内容有效；`GET /sms` 返回许可列表 |
 | 主题与资料 | `phone` 已单独部署，补齐 `smsOtpPhoneNumberMismatch` 文案，必填字段与各流程一致 |
 | User Profile | 如声明 `phoneNumber` / `phoneNumberVerified`，两者都只给管理员编辑权限，未托管属性策略不设为启用，不加格式校验器；见 [User Profile 属性声明](#user-profile-属性声明)。用户一旦能编辑这两个属性，Keycloak 自带的 Account REST（任意客户端、令牌带 `manage-account` 即可调用）就能绕开插件的客户端白名单直接改号并保持已验证 |
 | 写接口白名单客户端 | `allowed-write-clients` 里的客户端不要开启密码直授（Direct access grants）：默认直授流程不含插件的短信 MFA，只凭密码就能拿到可换绑、解绑号码的令牌。启用了旧版 token-exchange 时，不要授予交换到白名单客户端的权限，否则交换出的令牌 `azp` 就是白名单客户端 |
 | 换绑解绑与短信 MFA | 当前换绑、解绑不要求二次验证：持白名单客户端有效令牌即可把号码换走或解绑，从而移走或删除短信第二因子（解绑另要求邮箱已验证）。令牌泄露的影响按此评估；近期认证或旧号码验证计划在后续版本加入 |
 | 数据库迁移 | 验证码表为 `PHONE_MESSAGE_TOKEN_CODE`；`ATTEMPTS` 由 Liquibase `token-code-attempts` 自动迁移，有列存在前置检查，无需手工加列；按数据库变更流程备份与观察启动日志 |
-| 短信防滥用 | 不把现有小时记录阈值当作严格“每号码每类型每小时最多 3 次”；实际 `>3` 边界与成功消费清记录的影响见 [API.md](./API.md#频控与验证码生命周期) |
+| 短信防滥用 | 五类发码和 MFA 自动发送共享来源额度。按共享出口、可信后端的正常流量调整 IP 上限和窗口；多节点须共享 Keycloak 一次性对象缓存。号码冷却、小时记录与来源额度的区别见 [API.md](./API.md#频控与验证码生命周期)。 |
 
 ## 开发
 
@@ -445,7 +456,7 @@ Release 附件取 `target/providers/` 的六个 provider jar，并标清可选�
 
 ## 版本与升级
 
-当前版本：**2.5.0**；Keycloak 基线：**26.8.2**。版本历史见 [CHANGELOG.md](./CHANGELOG.md)，接口和安全迁移见 [API.md](./API.md#前端迁移步骤)。
+当前发布版本为 **2.5.0**，未发布源码的 Keycloak 基线为 **26.8.4**。版本历史见 [CHANGELOG.md](./CHANGELOG.md)，接口和安全迁移见 [API.md](./API.md#前端迁移步骤)。
 
 ### 已知限制
 

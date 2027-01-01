@@ -49,7 +49,7 @@
 
 发送时，正确的 `client_id` 与 `client_secret` 可使人机验证的失败结果不再阻止发送。自 2.2.1 起只认当前 realm 中**已启用的机密客户端**（非公共客户端）且 `validateSecret` 成功；部署时应只在可信后端保存和使用机密客户端密钥，绝不可把密钥发给浏览器。**人机验证方法仍先被调用**，这不是“不调用第三方验证服务”的保证，也不会绕过号码、区号、用户、频控或发送商检查。
 
-**已登录会话不会自动跳过人机验证**：三种实现收到 `AuthResult` 后只是取得用户 ID，仍会执行各自的参数和校验逻辑。没有部署任何 `CaptchaService` 时发送资源跳过人机验证。**部署了就必须生效**：极验缺少 `id` / `key`、腾讯缺少四项必填键之一、reCAPTCHA 缺少 `secret`（空白也算缺失）时人机验证一律不通过，返回 `CAPTCHA_REQUIRED`，启动时各打一条 ERROR；部署了多个人机验证模块却没用 `spi-captcha-service--provider` 指定默认服务商时，发送资源同样拒绝并打 ERROR。以上情况受信机密客户端仍可凭密钥通过。部署检查见 [README](README.md)。
+**已登录会话不会自动跳过人机验证**。没有部署任何 `CaptchaService` 时发送资源跳过人机验证。**部署了就必须生效**：极验缺少 `id` / `key`、腾讯缺少四项必填键之一、reCAPTCHA 缺少 `secret` 或 `allowed-hostnames`、`min-score` 配置非法时人机验证一律不通过，返回 `CAPTCHA_REQUIRED`，启动时各打一条 ERROR；部署了多个人机验证模块却没用 `spi-captcha-service--provider` 指定默认服务商时，发送资源同样拒绝并打 ERROR。以上情况受信机密客户端仍可凭密钥通过。部署检查见 [README](README.md)。
 
 ### 统一错误格式
 
@@ -154,7 +154,7 @@ curl '<base-url>/realms/<realm>/sms'
 | 极验 v3 | `geetest_challenge`、`geetest_validate`、`geetest_seccode` | 极验 v3 SDK 二次验证结果；配置 `version=3`（默认） |
 | 极验 v4 | `captcha_output`、`gen_time`、`lot_number`、`pass_token` | 极验 v4 SDK 结果；配置 `version=4` |
 | 腾讯云 | `ticket`、`randstr` | 腾讯云 SDK 结果；完整后端配置下两项均须存在 |
-| reCAPTCHA | `g-recaptcha-response` | reCAPTCHA 前端结果令牌；后端使用配置的 secret 向验证服务提交 |
+| reCAPTCHA | `g-recaptcha-response` | reCAPTCHA 前端结果令牌；后端按 siteverify 返回的 `hostname` 和 v3 `score` 校验，不接受前端自报的域名或分数 |
 
 服务端通过 `session.getProvider(CaptchaService.class)` 取得当前实现，不根据某个请求里出现了哪个厂商字段自动切换实现。人机验证配置键及选择方式见 [README](README.md)。
 
@@ -262,14 +262,14 @@ form 示例的占位值必须做 URL 编码；使用 `curl --data-urlencode` 可
 | 400 | `PHONE_NUMBER_INVALID` | 区号或号码格式不合格，规则见下方「号码格式」；先于人机验证检查，写错号码不消耗验证票据 |
 | 403 | `AREA_NOT_SUPPORTED` | 区号不在许可列表内，或区号列表未成功加载 |
 | 404 | `USER_NOT_FOUND` | 仅适用于上表要求已存在用户的三个端点 |
-| 429 | `SMS_SEND_LIMIT_EXCEEDED` | 最近一小时的号码、类型记录超过源码阈值；当前边界见[频控](#频控与验证码生命周期) |
+| 429 | `SMS_SEND_LIMIT_EXCEEDED` | 号码小时记录、会话或 IP 任一超限，见[频控](#频控与验证码生命周期) |
 | 429 | `RESEND_TOO_SOON` | 重发冷却未结束；可含 `details.resendExpires` |
 | 403 | `ILLEGAL_PHONE_NUMBER` | 启用归属地检测且命中黑名单 |
 | 500 | `SMS_SEND_FAILED` | 指定短信发送商未部署、发送商返回失败，或发送异常被转为失败结果；`message` 可能来自发送商 |
 
 **号码格式**：区号去掉首尾空白，允许一个前导 `+`，其余必须是数字，去掉前导 0 后为 1～3 位且不为 0；号码去掉首尾空白后必须是纯数字，5～15 位；区号加号码不超过 15 位；区号为 86 时号码必须是 `1` 开头的 11 位。`086`、`0086`、`+86` 规范化为 `86`，与 `86` 共用冷却和小时阈值；号码里带区号（如 `+8613800000000`）、逗号分隔多个号码、含空格或换行的一律拒绝，不做猜测性修正。规范化后的值用于频控、落库和调用短信服务商。
 
-资源按“号码非空 → 号码格式 → 人机验证/可信客户端 → 区号许可 → 用户存在性 → 发送服务”顺序执行；发送服务先检查小时记录数，再检查冷却。因此同一请求有多项问题时，只会看到先命中的分支。
+资源按“号码非空 → 号码格式 → 人机验证/可信客户端 → 区号许可 → 用户存在性 → 发送服务”顺序执行；发送服务先检查小时记录数、冷却和同号在途发送，再检查会话和 IP 额度。因此同一请求有多项问题时，只会看到先命中的分支。
 
 ## 查询重发时间
 
@@ -538,6 +538,8 @@ GET <base-url>/realms/<realm>/recaptcha/code
 
 这不是可直接初始化 reCAPTCHA 前端的完整配置。后端校验读取 `g-recaptcha-response`，前端站点密钥及组件初始化需在自己的集成中提供；不要假设该接口已完成前后端适配。配置处理抛异常时仍走上述 `500 INTERNAL_ERROR`。该资源支持 OPTIONS，**没有 POST 方法**；框架对不支持方法的响应不属于 `ErrorCode` 业务错误。
 
+发码时，siteverify 必须返回 HTTP 200、布尔值 `success=true` 和白名单中的完整 `hostname`（忽略大小写）。有 `score` 时必须是 0～1 的数字且不低于 `min-score`（默认 0.5）。显式配置了阈值，或响应含 v3 `action` 时，缺少分数也拒绝；否则兼容无分数的 v2。校验不通过沿用 `400 CAPTCHA_REQUIRED`，不返回分数或允许的主机名。详见 [reCAPTCHA 配置](./README.md#recaptcha)。
+
 ## OIDC 直授换取令牌
 
 ### POST /protocol/openid-connect/token
@@ -608,13 +610,21 @@ Everybody 流程在验证码通过后，若找不到已验证号码用户，则�
 | `PHONE_UNSET_NOT_ALLOWED` | 403 | 不允许取消绑定手机号 | 解绑开关关闭 |
 | `TOKEN_NOT_FOUND` | 404 | 验证码不存在或已失效 | 重发时间查询无冷却记录或冷却已结束；不等同于验证码校验结果 |
 | `RESEND_TOO_SOON` | 429 | 请求过于频繁，请稍后再试 | 发送服务判定仍在冷却；可有 `details.resendExpires` |
-| `SMS_SEND_LIMIT_EXCEEDED` | 429 | 短信请求过于频繁，请稍后再试 | 最近一小时记录数触发源码阈值；详见下一节 |
+| `SMS_SEND_LIMIT_EXCEEDED` | 429 | 短信请求过于频繁，请稍后再试 | 号码小时记录、会话或 IP 超限；详见下一节 |
 | `SMS_SEND_FAILED` | 500 | 短信发送失败 | 服务商不可用或发送失败，消息可由发送结果覆盖 |
 | `LOCATION_CHECK_FAILED` | 500 | 归属地检测失败 | **当前不会返回**：查询异常在归属地实现中记日志并按未命中黑名单处理 |
 | `ILLEGAL_PHONE_NUMBER` | 403 | 该手机号归属地不允许使用 | 发送时命中归属地黑名单，状态码是 403，不是 500 |
 | `INTERNAL_ERROR` | 500 | 服务器内部错误 | 短信配置读取或人机配置处理异常 |
 
 ## 频控与验证码生命周期
+
+### 同一来源换号码也计数
+
+五个发码端点（JSON 和表单）与短信 MFA 自动发送在同一 realm 内共享额度，不按号码或用途拆分。默认滚动 300 秒内，同一会话最多尝试 5 次，同一客户端 IP 最多 20 次。配置见 [README](./README.md#核心phone-provider-config)。
+
+- 先检查会话，再检查 IP。已登录时按 SSO 会话计，登录过程中按根认证会话计，多个标签页共享。没有有效会话只检查 IP，不把所有匿名用户算作一个会话。IP 取 Keycloak 解析后的客户端地址，拿不到地址的请求共享一份未知来源额度。
+- 每次占用的名额独立到期。号码冷却、同号并发占位失败以及查询 `resend-expires` 不计。通过会话检查后即占用会话名额，IP 超限不退回；会话已满则不再扣 IP。归属地拒绝、服务商失败或验证码被消费均不返还来源额度。
+- REST 超限统一返回 `429 SMS_SEND_LIMIT_EXCEEDED`，不区分来源或号码，不带 `resendExpires`。受信客户端只豁免人机验证，不豁免频控。MFA 自动发送沿用现有的发送超限提示。
 
 ### 冷却和小时阈值是两个维度
 
@@ -704,6 +714,10 @@ trerror_<错误码>_<应用ID>_<时间戳>
 
 ## 前端迁移步骤
 
+### Keycloak 26.8.4 登录与找回密码（未发布）
+
+启用 `phoneAsUsername` 后，手机号和密码仍通过原登录表单提交。密码错误时在登录页显示凭据错误。从「忘记密码」返回时，使用新登录页生成的表单地址，勿重用上一轮的提交地址。已有有效 SSO 会话或操作令牌指定用户时，可能直接进入下一步。此次登录适配不更改 `/sms` 的请求字段和响应格式。
+
 ### v1.x → v2 请求与响应对照
 
 以下按仓库 `v1.2.1` 历史资源与当前资源对照，不将旧版本“业务失败常返回 200”扩写成所有框架异常也永远返回 200。
@@ -771,7 +785,7 @@ await requestPluginJson('<base-url>/realms/<realm>/sms/update-profile', {
 | `rateTime` | `RESEND_TOO_SOON`，读取可选 `details.resendExpires` |
 | 校验不匹配 | `VERIFICATION_CODE_INVALID`，与过期分开提示 |
 | 无有效验证码 | 绑定为 `VERIFICATION_CODE_EXPIRED`；重发时间查询为 `TOKEN_NOT_FOUND`；OIDC 为 OAuth 错误 |
-| 每小时记录超阈值 | `SMS_SEND_LIMIT_EXCEEDED`，不能当作单次冷却到期处理 |
+| 小时记录、会话或 IP 超限 | `SMS_SEND_LIMIT_EXCEEDED`，不能当作单次冷却到期处理 |
 
 ### 联调检查清单
 

@@ -41,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class PhoneProviderIT {
 
-    private static final String DEFAULT_IMAGE = "quay.io/keycloak/keycloak:26.8.2";
+    private static final String DEFAULT_IMAGE = "quay.io/keycloak/keycloak:26.8.4";
     private static final Pattern CODE_IN_LOG = Pattern.compile(">>>\\s*([0-9]{4,8})");
     /** 受信后端客户端：已启用的机密客户端，凭密钥可免人机验证。 */
     private static final String BACKEND_CLIENT_ID = "phone-it-backend";
@@ -58,6 +58,9 @@ class PhoneProviderIT {
 
         keycloak = new KeycloakContainer(image)
                 .withProviderLibsFrom(providerJars)
+                // 仅此隔离容器模拟可信反代；给频控用例单独的客户端地址，不与其他用例共享额度。
+                .withEnv("KC_PROXY_HEADERS", "xforwarded")
+                .withEnv("KC_SPI_PHONE_PROVIDER_CONFIG_SEND_IP_LIMIT", "3")
                 // ConfigService 默认从工作目录 ./areacode.json 读取区号配置；
                 // Keycloak 容器的工作目录是 /，因此把文件放到 /areacode.json。
                 .withCopyFileToContainer(
@@ -163,6 +166,30 @@ class PhoneProviderIT {
                 .isEqualTo(200);
         JsonNode body = JSON.readTree(resp.body());
         assertThat(body.get("resendExpire").asLong()).isPositive();
+    }
+
+    @Test
+    @DisplayName("同一来源换号码和发码类型仍共用额度，另一来源正常发送")
+    void sendLimitSpansPhonesAndTypes() throws Exception {
+        String ip = "192.0.2.30";
+        for (int i = 0; i < 3; i++) {
+            assertThat(sendFrom(ip, "verification-code", i).statusCode()).isEqualTo(200);
+        }
+        HttpResponse<String> denied = sendFrom(ip, "registration-code", 3);
+        assertThat(denied.statusCode()).as(denied.body()).isEqualTo(429);
+        assertThat(JSON.readTree(denied.body()).path("code").asText()).isEqualTo("SMS_SEND_LIMIT_EXCEEDED");
+        // 被拒的号码没有进入冷却，也没有遗留发送占位。
+        assertThat(sendFrom("192.0.2.31", "registration-code", 3).statusCode()).isEqualTo(200);
+    }
+
+    private static HttpResponse<String> sendFrom(String ip, String endpoint, int index) throws Exception {
+        String form = "areaCode=86&phoneNumber=1390000830" + index
+                + "&client_id=" + BACKEND_CLIENT_ID + "&client_secret=" + BACKEND_CLIENT_SECRET;
+        return http.send(HttpRequest.newBuilder(uri("/realms/master/sms/" + endpoint))
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .header("X-Forwarded-For", ip)
+                        .POST(HttpRequest.BodyPublishers.ofString(form)).build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     // ---------- helpers ----------
