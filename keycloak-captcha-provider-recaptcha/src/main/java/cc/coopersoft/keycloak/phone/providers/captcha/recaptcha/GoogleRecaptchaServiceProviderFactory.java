@@ -7,27 +7,24 @@ import org.keycloak.Config;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 
-import java.util.List;
-
 public class GoogleRecaptchaServiceProviderFactory implements CaptchaServiceProviderFactory {
     private static final Logger log = Logger.getLogger(GoogleRecaptchaServiceProviderFactory.class);
 
-    private Config.Scope config;
+    private RecaptchaPolicy policy;
 
     @Override
     public CaptchaService create(KeycloakSession session) {
-        GoogleRecaptchaServiceImpl recaptchaService = new GoogleRecaptchaServiceImpl(session);
-        recaptchaService.setConfig(config);
-        return recaptchaService;
+        return new GoogleRecaptchaServiceImpl(session, policy);
     }
 
     @Override
     public void init(Config.Scope config) {
-        this.config = config;
-        // 启动时提示一次配置缺失；不抛异常、不阻止启动，运行时 verify 会一律拒绝
-        List<String> missingKeys = GoogleRecaptchaServiceImpl.missingConfigKeys(config);
-        if (!missingKeys.isEmpty()) {
-            log.errorf("reCAPTCHA 配置不完整，缺少配置键 %s；补齐前人机验证一律不通过", missingKeys);
+        try {
+            policy = new RecaptchaPolicy(config);
+        } catch (IllegalArgumentException e) {
+            // 仍注册服务，防止发送资源把缺配置误判为没有部署验证码。
+            policy = null;
+            log.errorf("reCAPTCHA 配置错误：%s；修正前人机验证一律不通过", e.getMessage());
         }
     }
 

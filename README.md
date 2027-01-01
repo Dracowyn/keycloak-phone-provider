@@ -207,8 +207,12 @@ spi-message-sender-service-aliyun-DEFAULT_SIGNNAME=<短信签名>
 | 键名 | 默认值 | 说明 |
 | --- | --- | --- |
 | `spi-captcha-service-recaptcha-secret` | 未配置 | 后端向 `https://www.recaptcha.net/recaptcha/api/siteverify` 校验时使用的 secret；前端随发码请求提交 `g-recaptcha-response` |
+| `spi-captcha-service-recaptcha-allowed-hostnames` | 未配置，必填 | 验证码所在页面的主机名，多个用英文逗号分隔，例如 `login.example.org,account.example.org`。不含协议、路径、端口或通配符 |
+| `spi-captcha-service-recaptcha-min-score` | 有分数时 `0.5` | v3 最低分，0～1，等于阈值通过。显式配置后必须返回分数 |
 
-缺少 `secret`（未配置或空白）时人机验证一律不通过，不会向 siteverify 发请求，启动时打 ERROR；受信机密客户端除外。没有可供前端配置接口读取的 siteKey 键，`getFrontendKey` 恒返回空字符串；`GET /recaptcha/code` 只返回 `type`。不要把“有后端校验模块”理解为主题已经完成适配。
+**升级前**，使用 reCAPTCHA 的部署须补齐 `allowed-hostnames`。只接受 siteverify 返回的完整主机名，忽略大小写，不自动包含子域。缺少密钥、白名单为空或分数阈值无效时，启动记录 ERROR，校验一律不通过，不向 siteverify 发请求。受信机密客户端豁免不变。
+
+v3 建议显式设置 `min-score`，这样没有分数的响应也会被拒绝。v2 不配置该键。`GET /recaptcha/code` 仍然只返回 `type`，前端须自行提供 siteKey。
 
 ### 归属地黑名单
 
@@ -412,7 +416,7 @@ curl -X POST '<base-url>/realms/<realm>/protocol/openid-connect/token' \
 | --- | --- |
 | 真实发送商 | 显式配置 `sender-service=aliyun`，已部署对应 jar，模板、签名、权限与真实发送验证通过；不依赖默认 dummy，不假定配置错误会回退 |
 | 不部署 dummy | `providers/` 中没有 `keycloak-sms-provider-dummy.jar`，避免验证码进入 info 日志 |
-| 人机验证选型 | 安装并确认实际选中实现；腾讯四个必填键、极验 ID/密钥、reCAPTCHA secret 全部配齐，缺项会一律拒绝；多个模块并存须用 `spi-captcha-service--provider` 指定其一并重新 `kc.sh build`；未部署任何实现时跳过人机验证 |
+| 人机验证选型 | 安装并确认实际选中实现；腾讯四个必填键、极验 ID/密钥、reCAPTCHA secret 与 allowed-hostnames 全部配齐，缺项会一律拒绝；多个模块并存须用 `spi-captcha-service--provider` 指定其一并重新 `kc.sh build`；未部署任何实现时跳过人机验证 |
 | 故障放行策略 | 腾讯 `allow-disaster-ticket`、`fallback-on-error` 与极验 `fallback_on_error`（v3、v4 共用）默认都不放行；开启任一项都意味着故障或伪造票据时跳过人机验证，只在已有短信侧频控时开启 |
 | 客户端密钥 | 已启用的机密客户端凭正确 `client_id` + `client_secret` 可豁免人机验证失败结果，secret 只能放可信后端；**已有登录 Cookie 并不自动豁免人机验证** |
 | 反向代理与真实 IP | 短信频控与人机验证只取 Keycloak 连接的 `remoteAddr`。按 [代理指南](https://www.keycloak.org/server/reverseproxy) 配置 `proxy-headers`、`proxy-trusted-addresses`，只信任直连反代。反代须只从可信 CDN 节点接收真实 IP，覆盖外来转发头；上线前确认不同来源没有被算成同一个代理 IP。 |
