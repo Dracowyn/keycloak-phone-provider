@@ -81,7 +81,9 @@ public class PhoneLoginForm extends AbstractFormAuthenticator implements Authent
 
     @Override
     public void authenticate(AuthenticationFlowContext context) {
-        PhoneLoginFormSupport.clearUserIfComingFromResetPassword(context);
+        if (PhoneLoginFormSupport.resetUserIfComingFromResetPassword(context)) {
+            return;
+        }
         PhoneLoginFormSupport.lockFormToUserSetBefore(context);
         PhoneLoginFormSupport.authenticate(context, PHONE_LOGIN_FORM_TPL);
     }

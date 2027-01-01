@@ -62,7 +62,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class SecurityFixesIT {
 
-    private static final String DEFAULT_IMAGE = "quay.io/keycloak/keycloak:26.8.2";
+    private static final String DEFAULT_IMAGE = "quay.io/keycloak/keycloak:26.8.4";
     private static final String REALM = "sec";
     private static final String CLIENT_ID = "it-app";
     /** 只挂 {@code auth-phone-password-login-form} 的客户端，浏览器与直授都走「手机号 + 密码」。 */
@@ -247,7 +247,8 @@ class SecurityFixesIT {
         Browser browser = new Browser();
         HttpResponse<String> failed = browser.loginWithPassword(PHONE_CLIENT_ID, "13800138000", "wrong-pass");
         assertThat(failed.statusCode()).as("错误密码应停留在登录页: %s", describe(failed)).isEqualTo(200);
-        assertThat(failed.body()).as("失败页不应出现号码主人的用户名").doesNotContain("judy");
+        assertThat(failed.body()).as("错误密码应提示凭据无效，不能重置成空白登录页或显示真实用户名")
+                .contains("Invalid username or password.").doesNotContain("judy");
 
         Matcher resetLink = RESET_LINK.matcher(failed.body());
         assertThat(resetLink.find()).as("登录页应包含忘记密码链接: %s", describe(failed)).isTrue();
@@ -420,6 +421,7 @@ class SecurityFixesIT {
 
             HttpResponse<String> resetPage = browser.get(resetUrl);
             assertThat(resetPage.statusCode()).as("忘记密码页: %s", describe(resetPage)).isEqualTo(200);
+            assertThat(resetPage.body()).contains("id=\"phone-reset\"");
             HttpResponse<String> submitted = browser.submitForm(resetPage.body(), Map.of("username", "olivia"));
             assertThat(submitted.statusCode()).as("提交忘记密码: %s", describe(submitted)).isEqualTo(200);
 
@@ -435,6 +437,39 @@ class SecurityFixesIT {
         } finally {
             setPasskeysEnabled(original);
         }
+    }
+
+    @Test
+    @DisplayName("忘记密码：表单输入错误不增加上一次登录账户的密码失败次数")
+    void resetInputErrorsDoNotCountAgainstPreviousLogin() throws Exception {
+        String username = "reset-owner";
+        String userId = findUser(username).get("id").asText();
+        Browser browser = new Browser();
+        HttpResponse<String> failed = browser.loginWithPassword(PHONE_CLIENT_ID, username, "wrong-pass");
+        assertThat(awaitStableNumFailures(userId, 1)).isEqualTo(1);
+        Matcher link = RESET_LINK.matcher(failed.body());
+        assertThat(link.find()).as("失败页应有忘记密码链接").isTrue();
+        HttpResponse<String> page = browser.get(link.group(1).replace("&amp;", "&"));
+        assertThat(page.body()).as("重置页应预填上次尝试的账号").contains("value=\"reset-owner\"");
+        for (String input : List.of("", "  ", "a".repeat(1024))) {
+            page = browser.submitForm(page.body(), Map.of("username", input));
+            assertThat(page.statusCode()).isEqualTo(200);
+            assertThat(page.body()).contains("id=\"phone-reset\"");
+        }
+        assertThat(awaitStableNumFailures(userId, 1)).as("只应计入最初的错误密码").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("忘记密码：已有 SSO 会话时沿用该用户，直接进入邮件步骤")
+    void resetWithSsoSkipsPhoneUserSelection() throws Exception {
+        Browser browser = loginWithSso("rosa", "rosa-pass");
+        HttpResponse<String> page = browser.openLoginPage(PHONE_CLIENT_ID, "prompt=login");
+        Matcher reset = RESET_LINK.matcher(page.body());
+        assertThat(reset.find()).as("重新登录页应包含忘记密码链接").isTrue();
+        HttpResponse<String> result = browser.followLoginActions(browser.get(reset.group(1).replace("&amp;", "&")));
+        assertThat(result.statusCode()).as(describe(result)).isEqualTo(200);
+        assertThat(result.body()).contains("You should receive an email shortly with further instructions.")
+                .doesNotContain("id=\"phone-reset\"");
     }
 
     // ---------- 重新登录 ----------
@@ -1073,6 +1108,7 @@ class SecurityFixesIT {
                   "loginTheme": "phone-it",
                   "browserFlow": "sms-browser",
                   "resetPasswordAllowed": true,
+                  "resetCredentialsFlow": "phone-reset",
                   "bruteForceProtected": true,
                   "failureFactor": %3$d,
                   "waitIncrementSeconds": 60,
@@ -1116,6 +1152,15 @@ class SecurityFixesIT {
                     {"alias": "phone-as-username", "config": {"phoneAsUsername": "true"}}
                   ],
                   "authenticationFlows": [
+                    {
+                      "alias": "phone-reset", "providerId": "basic-flow", "topLevel": true, "builtIn": false,
+                      "authenticationExecutions": [
+                        {"authenticator": "reset-credentials-with-phone", "requirement": "REQUIRED", "priority": 10,
+                         "authenticatorFlow": false, "userSetupAllowed": false},
+                        {"authenticator": "reset-credential-email", "requirement": "REQUIRED", "priority": 20,
+                         "authenticatorFlow": false, "userSetupAllowed": false}
+                      ]
+                    },
                     {
                       "alias": "sms-browser", "providerId": "basic-flow", "topLevel": true, "builtIn": false,
                       "authenticationExecutions": [
@@ -1218,6 +1263,7 @@ class SecurityFixesIT {
                 user("ivan", "13900000010"), user("kate", "13900000011"),
                 passwordOnlyUser("judy", "13800138000"),
                 // 暴力破解用例各用一个专用账户，计数与锁定不影响其他用例
+                passwordOnlyUser("reset-owner", null),
                 passwordOnlyUser("liam", "13800138001"), passwordOnlyUser("mia", "13800138002"),
                 // 用户名恰好是 nora 的已验证号码
                 passwordOnlyUser("13800138003", null), passwordOnlyUser("nora", "13800138003"),

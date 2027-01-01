@@ -151,14 +151,14 @@ final class PhoneLoginFormSupport {
     }
 
     /**
-     * 从「忘记密码」页返回登录页时清掉忘记密码页选中的用户，做法与 Keycloak {@code UsernamePasswordForm} 一致。
-     * 该用户没有验证过任何凭据，不清掉的话登录页会按他锁定，或带出他的 passkey 情况。
+     * 忘记密码页选中的用户尚未验证凭据。重置流程后须立即返回，避免按该用户锁定表单或展示通行密钥。
      */
-    static void clearUserIfComingFromResetPassword(AuthenticationFlowContext context) {
+    static boolean resetUserIfComingFromResetPassword(AuthenticationFlowContext context) {
         if ("true".equals(context.getAuthenticationSession().getAuthNote(RESET_CREDENTIAL_USER_CHOSEN))) {
-            context.clearUser();
-            context.getAuthenticationSession().removeAuthNote(RESET_CREDENTIAL_USER_CHOSEN);
+            context.resetFlow();
+            return true;
         }
+        return false;
     }
 
     /**

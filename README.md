@@ -44,7 +44,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| Keycloak | 26.x；当前编译与集成测试基线为 26.8.2，其他小版本应在目标环境验证 |
+| Keycloak | 26.x，当前编译与集成测试基线为 26.8.4，其他小版本应在目标环境验证 |
 | Java 编译目标 | Java 17（`release=17`） |
 | Java 运行环境 | 推荐 Java 21；插件的编译目标不替代所选 Keycloak 发行版自身的 JVM 要求 |
 
@@ -330,6 +330,8 @@ spi-phone-provider-config-location-black-list=\u865a\u62df
 
 ### 重置凭据
 
+Keycloak 26.8.3 起，清除已选用户会重启整个认证流程。升级到 26.8.4 时请同时更新插件，尤其是启用了 `phoneAsUsername` 的环境。两种手机号登录表单从「忘记密码」返回时会重新开始登录，不沿用找回密码时选中的账户。已有有效 SSO 会话或操作令牌指定了用户时，找回密码沿用该用户，跳过选人页面。
+
 **前置条件：** realm 设置（Realm settings）> 登录（Login）开启忘记密码（Forgot password）；主题提供 `login-reset-password-with-phone.ftl`。短信分支用户应有已验证号码；保留邮箱分支时需配好 realm 邮件服务。
 
 **步骤：** 复制 `reset credentials`，把 `Choose User` 替换为必需（Required）的 `Reset Credential With Phone`（`reset-credentials-with-phone`）；把 `Send Reset Email` 替换为 `Send Reset Email If Not Phone`（`reset-credential-email-with-phone`），**该项设为条件（Conditional）**。保留后面的 `Reset Password` 等所需步骤，通过绑定流程（Bind flow）选择重置凭据流程（Reset credentials flow）。手机号分支不提交可命中账户的 `username`，而用 `areaCode`、`phoneNumber` 和 `/sms/reset-code` 获取的 `smsCode`；校验成功写入跳过邮件标记。用户名/邮箱分支仍经邮件验证后进入密码重置。
@@ -454,7 +456,7 @@ Release 附件取 `target/providers/` 的六个 provider jar，并标清可选�
 
 ## 版本与升级
 
-当前版本：**2.5.0**；Keycloak 基线：**26.8.2**。版本历史见 [CHANGELOG.md](./CHANGELOG.md)，接口和安全迁移见 [API.md](./API.md#前端迁移步骤)。
+当前发布版本为 **2.5.0**，未发布源码的 Keycloak 基线为 **26.8.4**。版本历史见 [CHANGELOG.md](./CHANGELOG.md)，接口和安全迁移见 [API.md](./API.md#前端迁移步骤)。
 
 ### 已知限制
 
