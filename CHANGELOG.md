@@ -4,6 +4,13 @@
 
 当前版本为 **2.5.0**，Keycloak 基线为 **26.8.2**。早期版本不补写未经确认的发布日期。
 
+## 未发布
+
+| 类别 | 变更 |
+|---|---|
+| 安全 | `Phone Credit Login Form`（纯短信登录表单）认流程前一步已确定的用户（如 `prompt=login` / `max_age` 重新登录时 `Cookie` 认证器放入的 SSO 用户），做法与 2.5.0 的 `Phone Or Password Login Form` 一致：设 `USER_SET_BEFORE_USERNAME_PASSWORD_AUTH`，登录页带 `usernameHidden`、`registrationDisabled`，出错重绘后保持锁定；只接受该用户本人的号码，锁定用户已不可用时按 `userNotExists` 拒绝；其他号码不校验验证码就拒绝，不消费验证码，页面提示与本人号码缺验证码（`requireSmsCode`）或验证码错误（`smsCodeMismatch`）时相同，事件记 `different_user_authenticating` 并只留号码尾号。从「忘记密码」返回登录页时清掉忘记密码页选中的用户，不按他锁定。以前本表单照样按提交的号码找人，其他账户的号码加该号码收到的有效验证码会校验通过并消费掉验证码，只靠 Keycloak 最后的 `DIFFERENT_USER_AUTHENTICATED` 检查拦住。前一步没有确定用户的首次登录不变；流程里本表单之前已有确定用户的步骤（如 `Username Form`）时，本表单现在只接受该用户的号码。`Phone Or Password Login Form` 的短信分支同样改为这样提示，2.5.0 对其他号码提示 `userNotExists`：前一步凭用户输入确定用户时，不用发短信就能从提示差异确认号码是否属于该用户名。 |
+| 安全 | 短信登录（`Phone Credit Login Form` 与 `Phone Or Password Login Form` 的短信分支）的「记住我」改用 Keycloak 的 `AuthenticatorUtils.processRememberMe`，与原生 `Username Password Form` 一致：realm 关闭「记住我」时表单带 `rememberMe=on` 也不生效；前一步已确定用户时（重新登录）不改前一步留下的设置。以前只看表单字段：realm 关闭「记住我」时提交 `rememberMe=on` 仍会建出 remember-me 会话并下发记住用户名的 Cookie（Keycloak 把这类会话视为无效，SSO 与刷新令牌随之失效）；重新登录时还会用表单值覆盖前一步的设置。realm 开启「记住我」时的首次登录不变。 |
+
 ## 2.5.0 — 2026-12-11
 
 | 类别 | 变更 |

@@ -3,6 +3,7 @@ package cc.coopersoft.keycloak.phone.authentication.authenticators.browser;
 import org.keycloak.authentication.AbstractFormAuthenticator;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.Authenticator;
+import org.keycloak.authentication.authenticators.util.AuthenticatorUtils;
 import org.keycloak.forms.login.LoginFormsProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
@@ -71,11 +72,17 @@ public class PhoneLoginForm extends AbstractFormAuthenticator implements Authent
             return;
         }
 
-        PhoneLoginFormSupport.performPhoneLogin(context, formData, PHONE_LOGIN_FORM_TPL);
+        // 前一步已确定用户时只能登录同一个账户，锁定的用户已不可用时同样拒绝。错误重绘后保持锁定。
+        boolean userWasSet = PhoneLoginFormSupport.isUserSetBefore(context);
+        PhoneLoginFormSupport.performPhoneLogin(context, formData, PHONE_LOGIN_FORM_TPL,
+                AuthenticatorUtils::setupReauthenticationInUsernamePasswordFormError,
+                userWasSet ? context.getUser() : null, userWasSet);
     }
 
     @Override
     public void authenticate(AuthenticationFlowContext context) {
+        PhoneLoginFormSupport.clearUserIfComingFromResetPassword(context);
+        PhoneLoginFormSupport.lockFormToUserSetBefore(context);
         PhoneLoginFormSupport.authenticate(context, PHONE_LOGIN_FORM_TPL);
     }
 

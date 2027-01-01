@@ -55,7 +55,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   暴力破解计数覆盖用户名与号码两条路径。</li>
  *   <li>开启 passkeys 后手机号登录页渲染 WebAuthn conditional UI，passkey 提交失败与短信分支错误重绘都保留；
  *   忘记密码流程选中的用户不会带到登录页；关闭 passkeys 时行为不变。</li>
- *   <li>已有 SSO 会话 + prompt=login 重新登录时锁定前一步的用户，密码、号码 + 密码、短信分支都不能换成其他账户。</li>
+ *   <li>已有 SSO 会话 + prompt=login 重新登录时锁定前一步的用户，密码、号码 + 密码、短信分支都不能换成其他账户；
+ *   纯短信表单 Phone Credit Login Form 同样锁定。</li>
+ *   <li>短信登录的「记住我」只在 realm 开启时生效。</li>
  * </ul>
  */
 class SecurityFixesIT {
@@ -73,6 +75,9 @@ class SecurityFixesIT {
     /** 浏览器流程带 {@code auth-cookie}，用于复现「已有 SSO 会话 + prompt=login 重新登录」。 */
     private static final String SSO_CLIENT_ID = "it-phone-sso-app";
     private static final String SSO_BROWSER_FLOW = "phone-sso-browser";
+    /** 浏览器流程带 {@code auth-cookie}，表单只有纯短信的 {@code auth-phone-login-form}。 */
+    private static final String SMS_SSO_CLIENT_ID = "it-phone-sms-sso-app";
+    private static final String SMS_SSO_BROWSER_FLOW = "phone-sms-sso-browser";
     /** realm 的暴力破解阈值：连续失败这么多次后临时锁定。其他用例的同一用户失败次数都低于它。 */
     private static final int FAILURE_FACTOR = 3;
     /** 等失败计数到达期望值的上限。 */
@@ -87,6 +92,13 @@ class SecurityFixesIT {
     private static final String PASSKEY_PHONE = "19900000001";
     /** 重新登录用例的专属号码，避免验证码与频控和其他用例相互影响。 */
     private static final String SSO_PHONE = "19900000002";
+    /** 纯短信表单重新登录用例：tina 先登录拿 SSO，uma 是不能被换成的另一个账户。 */
+    private static final String SMS_RELOGIN_PHONE = "19900000003";
+    private static final String SMS_RELOGIN_OTHER_PHONE = "19900000004";
+    /** 「记住我」用例：realm 关闭时 vera 登录，开启时 wade 登录。 */
+    private static final String REMEMBER_OFF_PHONE = "19900000005";
+    private static final String REMEMBER_ON_PHONE = "19900000006";
+    private static final String REMEMBER_ME_COOKIE = "KEYCLOAK_REMEMBER_ME";
     private static final String COOKIE_NAME = "SMS_OTP_ANSWERED";
     private static final Pattern CODE_IN_LOG = Pattern.compile(">>>\\s*([0-9]{4,8})");
     private static final Pattern FORM_ACTION = Pattern.compile("<form[^>]*action=\"([^\"]+)\"");
@@ -500,6 +512,126 @@ class SecurityFixesIT {
                 "smsCode", code));
         assertThat(done.statusCode()).as("验证码应仍可被号码主人使用: %s", describe(done)).isEqualTo(302);
         assertThat(loggedInUsername(SSO_CLIENT_ID, done)).isEqualTo("quinn");
+    }
+
+    @Test
+    @DisplayName("重新登录：纯短信表单锁定前一步的用户，其他账户的号码被拒且页面与本人号码验证码出错时相同，"
+            + "验证码没有被消费，本人号码照常登录")
+    void reloginPhoneLoginFormLocksUserFromPreviousStep() throws Exception {
+        Browser browser = loginWithSso("tina", "tina-pass");
+        HttpResponse<String> page = browser.openLoginPage(SMS_SSO_CLIENT_ID, "prompt=login");
+        assertThat(page.statusCode()).as("重新登录页: %s", describe(page)).isEqualTo(200);
+        assertThat(page.body()).as("应锁定前一步的用户")
+                .contains("kc-phone-login-form")
+                .contains("kc-username-hidden")
+                .doesNotContain("kc-registration-container");
+
+        String otherCode = sendCodeAndAwait("login-code", SMS_RELOGIN_OTHER_PHONE);
+        HttpResponse<String> rejected = browser.submitForm(page.body(), Map.of(
+                "loginType", "phone",
+                "phoneNumber", SMS_RELOGIN_OTHER_PHONE,
+                "smsCode", otherCode));
+        assertThat(rejected.statusCode()).as("不能给前一步之外的账户用短信登录: %s", describe(rejected)).isEqualTo(200);
+        assertThat(rejected.headers().firstValue("Location")).as("不应登录成功").isEmpty();
+        assertThat(rejected.body()).as("提示与验证码错误相同，且仍锁定前一步的用户")
+                .contains("smsCodeMismatch")
+                .contains("kc-username-hidden")
+                .doesNotContain("kc-registration-container");
+
+        // 号码不属于锁定用户时，页面与本人号码验证码错误、缺验证码时完全相同，看不出号码属于哪个账户
+        HttpResponse<String> ownWrongCode = browser.submitForm(rejected.body(), Map.of(
+                "loginType", "phone",
+                "phoneNumber", SMS_RELOGIN_PHONE,
+                "smsCode", "000000"));
+        assertThat(ownWrongCode.statusCode()).as("本人号码 + 错误验证码: %s", describe(ownWrongCode)).isEqualTo(200);
+        assertThat(pageWithoutFormAction(rejected)).as("其他号码与本人号码验证码错误的页面应相同")
+                .isEqualTo(pageWithoutFormAction(ownWrongCode));
+        HttpResponse<String> otherNoCode = browser.submitForm(ownWrongCode.body(), Map.of(
+                "loginType", "phone",
+                "phoneNumber", SMS_RELOGIN_OTHER_PHONE));
+        HttpResponse<String> ownNoCode = browser.submitForm(otherNoCode.body(), Map.of(
+                "loginType", "phone",
+                "phoneNumber", SMS_RELOGIN_PHONE));
+        assertThat(otherNoCode.statusCode()).as("其他号码缺验证码: %s", describe(otherNoCode)).isEqualTo(200);
+        assertThat(otherNoCode.body()).contains("requireSmsCode");
+        assertThat(pageWithoutFormAction(otherNoCode)).as("其他号码与本人号码缺验证码的页面应相同")
+                .isEqualTo(pageWithoutFormAction(ownNoCode));
+
+        String ownCode = sendCodeAndAwait("login-code", SMS_RELOGIN_PHONE);
+        HttpResponse<String> success = browser.submitForm(ownNoCode.body(), Map.of(
+                "loginType", "phone",
+                "phoneNumber", SMS_RELOGIN_PHONE,
+                "smsCode", ownCode));
+        assertThat(success.statusCode()).as("本人号码应重新登录成功: %s", describe(success)).isEqualTo(302);
+        assertThat(loggedInUsername(SMS_SSO_CLIENT_ID, success)).isEqualTo("tina");
+
+        // 首次登录不锁定；验证码没有被消费：号码主人用同一个验证码可以正常登录
+        Browser umaBrowser = new Browser();
+        HttpResponse<String> umaPage = umaBrowser.openLoginPage(SMS_SSO_CLIENT_ID);
+        assertThat(umaPage.statusCode()).as("uma 登录页: %s", describe(umaPage)).isEqualTo(200);
+        assertThat(umaPage.body()).as("首次登录不锁定")
+                .doesNotContain("kc-username-hidden")
+                .contains("kc-registration-container");
+        HttpResponse<String> done = umaBrowser.submitForm(umaPage.body(), Map.of(
+                "loginType", "phone",
+                "phoneNumber", SMS_RELOGIN_OTHER_PHONE,
+                "smsCode", otherCode));
+        assertThat(done.statusCode()).as("验证码应仍可被号码主人使用: %s", describe(done)).isEqualTo(302);
+        assertThat(loggedInUsername(SMS_SSO_CLIENT_ID, done)).isEqualTo("uma");
+    }
+
+    /** 页面去掉表单提交地址（每次渲染带不同的 session_code）后的内容，用于比较两次重绘是否相同。 */
+    private static String pageWithoutFormAction(HttpResponse<String> page) {
+        return page.body().replaceAll("action=\"[^\"]*\"", "action=\"\"");
+    }
+
+    // ---------- 记住我 ----------
+
+    @Test
+    @DisplayName("短信登录带 rememberMe=on：realm 关闭「记住我」时会话不是 remember-me，开启时是")
+    void smsLoginRememberMeFollowsRealmSetting() throws Exception {
+        boolean original = realmBoolean("rememberMe");
+        try {
+            setRealmBoolean("rememberMe", false);
+            HttpResponse<String> off = smsLoginWithRememberMe(REMEMBER_OFF_PHONE);
+            assertThat(off.statusCode()).as("realm 关闭时短信登录: %s", describe(off)).isEqualTo(302);
+            assertThat(extractSetCookie(off, REMEMBER_ME_COOKIE)).as("不应下发记住用户名的 Cookie").isNullOrEmpty();
+            assertThat(sessionRememberMe("vera")).as("会话不应是 remember-me").containsOnly(false);
+
+            setRealmBoolean("rememberMe", true);
+            HttpResponse<String> on = smsLoginWithRememberMe(REMEMBER_ON_PHONE);
+            assertThat(on.statusCode()).as("realm 开启时短信登录: %s", describe(on)).isEqualTo(302);
+            assertThat(extractSetCookie(on, REMEMBER_ME_COOKIE)).as("应下发记住用户名的 Cookie").isNotEmpty();
+            assertThat(sessionRememberMe("wade")).as("会话应是 remember-me").containsOnly(true);
+        } finally {
+            setRealmBoolean("rememberMe", original);
+        }
+    }
+
+    /** 新浏览器用纯短信表单登录并勾选「记住我」，返回登录成功的跳转（或失败页）。 */
+    private static HttpResponse<String> smsLoginWithRememberMe(String phone) throws Exception {
+        Browser browser = new Browser();
+        HttpResponse<String> page = browser.openLoginPage(SMS_SSO_CLIENT_ID);
+        assertThat(page.statusCode()).as("登录页: %s", describe(page)).isEqualTo(200);
+        String code = sendCodeAndAwait("login-code", phone);
+        return browser.submitForm(page.body(), Map.of(
+                "loginType", "phone",
+                "phoneNumber", phone,
+                "smsCode", code,
+                "rememberMe", "on"));
+    }
+
+    /** 用户当前全部会话的 {@code rememberMe}；没有会话时断言失败。 */
+    private static List<Boolean> sessionRememberMe(String username) throws Exception {
+        String userId = findUser(username).get("id").asText();
+        JsonNode sessions = JSON.readTree(adminGet("/admin/realms/" + REALM + "/users/" + userId + "/sessions",
+                adminToken()).body());
+        assertThat(sessions).as("%s 应有登录会话", username).isNotEmpty();
+        List<Boolean> result = new ArrayList<>();
+        for (JsonNode session : sessions) {
+            result.add(session.path("rememberMe").asBoolean(false));
+        }
+        return result;
     }
 
     // ---------- 频控 ----------
@@ -942,6 +1074,11 @@ class SecurityFixesIT {
                     "publicClient": true,
                     "standardFlowEnabled": true,
                     "redirectUris": ["http://localhost/*"]
+                  }, {
+                    "clientId": "it-phone-sms-sso-app",
+                    "publicClient": true,
+                    "standardFlowEnabled": true,
+                    "redirectUris": ["http://localhost/*"]
                   }],
                   "authenticatorConfig": [
                     {"alias": "phone-as-username", "config": {"phoneAsUsername": "true"}}
@@ -1022,6 +1159,22 @@ class SecurityFixesIT {
                          "authenticatorFlow": false, "userSetupAllowed": false,
                          "authenticatorConfig": "phone-as-username"}
                       ]
+                    },
+                    {
+                      "alias": "phone-sms-sso-browser", "providerId": "basic-flow", "topLevel": true, "builtIn": false,
+                      "authenticationExecutions": [
+                        {"authenticator": "auth-cookie", "requirement": "ALTERNATIVE", "priority": 10,
+                         "authenticatorFlow": false, "userSetupAllowed": false},
+                        {"authenticator": "phone-sms-sso-forms", "requirement": "ALTERNATIVE", "priority": 20,
+                         "authenticatorFlow": true, "flowAlias": "phone-sms-sso-forms", "userSetupAllowed": false}
+                      ]
+                    },
+                    {
+                      "alias": "phone-sms-sso-forms", "providerId": "basic-flow", "topLevel": false, "builtIn": false,
+                      "authenticationExecutions": [
+                        {"authenticator": "auth-phone-login-form", "requirement": "REQUIRED", "priority": 10,
+                         "authenticatorFlow": false, "userSetupAllowed": false}
+                      ]
                     }
                   ],
                   "users": [%4$s]
@@ -1040,7 +1193,10 @@ class SecurityFixesIT {
                 passwordOnlyUser("olivia", PASSKEY_PHONE),
                 // 重新登录用例的专属账户：A 用于先登录拿 SSO，quinn 是不能被换成的另一个账户
                 passwordOnlyUser("peter", null), passwordOnlyUser("rosa", null), passwordOnlyUser("sam", null),
-                passwordOnlyUser("quinn", SSO_PHONE)));
+                passwordOnlyUser("quinn", SSO_PHONE),
+                // 纯短信表单重新登录与「记住我」用例的专属账户
+                passwordOnlyUser("tina", SMS_RELOGIN_PHONE), passwordOnlyUser("uma", SMS_RELOGIN_OTHER_PHONE),
+                passwordOnlyUser("vera", REMEMBER_OFF_PHONE), passwordOnlyUser("wade", REMEMBER_ON_PHONE)));
 
         HttpResponse<String> resp = http().send(HttpRequest.newBuilder(uri("/admin/realms"))
                         .header("Authorization", "Bearer " + adminToken())
@@ -1070,6 +1226,7 @@ class SecurityFixesIT {
         bindClientFlows(token, PHONE_CLIENT_ID, Map.of("browser", PHONE_BROWSER_FLOW, "direct_grant", PHONE_DIRECT_FLOW));
         bindClientFlows(token, PHONE_DEFAULT_CLIENT_ID, Map.of("browser", PHONE_DEFAULT_BROWSER_FLOW));
         bindClientFlows(token, SSO_CLIENT_ID, Map.of("browser", SSO_BROWSER_FLOW));
+        bindClientFlows(token, SMS_SSO_CLIENT_ID, Map.of("browser", SMS_SSO_BROWSER_FLOW));
     }
 
     /**
@@ -1127,22 +1284,29 @@ class SecurityFixesIT {
     }
 
     private static boolean passkeysEnabled() throws Exception {
-        return JSON.readTree(adminGet("/admin/realms/" + REALM, adminToken()).body())
-                .path("webAuthnPolicyPasswordlessPasskeysEnabled").asBoolean(false);
+        return realmBoolean("webAuthnPolicyPasswordlessPasskeysEnabled");
     }
 
-    /** 只改 passkeys 开关；GET 完整 realm 表示后整份写回，避免部分 PUT 把 CIBA / PAR 等 attributes 重置为默认值。 */
     private static void setPasskeysEnabled(boolean enabled) throws Exception {
+        setRealmBoolean("webAuthnPolicyPasswordlessPasskeysEnabled", enabled);
+    }
+
+    private static boolean realmBoolean(String field) throws Exception {
+        return JSON.readTree(adminGet("/admin/realms/" + REALM, adminToken()).body()).path(field).asBoolean(false);
+    }
+
+    /** 只改 realm 的一个布尔开关；GET 完整 realm 表示后整份写回，避免部分 PUT 把 CIBA / PAR 等 attributes 重置为默认值。 */
+    private static void setRealmBoolean(String field, boolean value) throws Exception {
         String token = adminToken();
         ObjectNode realm = (ObjectNode) JSON.readTree(adminGet("/admin/realms/" + REALM, token).body());
-        realm.put("webAuthnPolicyPasswordlessPasskeysEnabled", enabled);
+        realm.put(field, value);
         HttpResponse<String> resp = http().send(HttpRequest.newBuilder(uri("/admin/realms/" + REALM))
                         .header("Authorization", "Bearer " + token)
                         .header("Content-Type", "application/json")
                         .PUT(HttpRequest.BodyPublishers.ofString(realm.toString()))
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
-        assertThat(resp.statusCode()).as("更新 passkeys 开关: %s", resp.body()).isEqualTo(204);
+        assertThat(resp.statusCode()).as("更新 realm 开关 %s: %s", field, resp.body()).isEqualTo(204);
     }
 
     private static void assertHasPasskeyConditionalUi(String html) {
