@@ -288,9 +288,9 @@ spi-phone-provider-config-location-black-list=\u865a\u62df
 
 **通行密钥（passkey）：** 自 2.5.0 起，`Phone Or Password Login Form` 与 Keycloak 自带的 `Username Password Form` 一样支持通行密钥的 conditional UI。realm 开启 passkeys（认证（Authentication）> 策略（Policies）> Webauthn Passwordless Policy 中启用 passkeys）后，登录页首次渲染、密码错误重绘与短信分支出错重绘都带上通行密钥数据，浏览器自动填充或「使用通行密钥」按钮提交的通行密钥由 Keycloak 自带的通行密钥认证器校验，失败计数与原生一致。passkeys 关闭时登录页与各登录分支不变。`Phone Credit Login Form` 不支持通行密钥。主题须渲染 Keycloak 的 conditional UI 部分（`enableWebAuthnConditionalUI` 为真时的隐藏表单 `#webauth`、用户名框 `autocomplete="username webauthn"` 与配套脚本），否则页面上看不到入口。用户要在账户中心注册通行密钥，还需在必需操作（Required actions）里启用 `Webauthn Register Passwordless`；先接好登录页再启用，否则用户能注册却无法用它登录。
 
-**重新登录时锁定用户：** 自 2.5.0 起，流程前一步已经确定用户时（例如客户端带 `prompt=login` 或 `max_age` 要求已登录用户重新登录，`Cookie` 认证器把 SSO 用户放进认证会话），本表单与 Keycloak 原生表单一样锁定该用户：登录页隐藏用户名输入框（`usernameHidden`）、不显示注册入口，密码与通行密钥只认这个用户，输错密码也不会解除锁定；短信分支只接受该用户本人的号码，其他号码不校验验证码就拒绝，不消费验证码，页面提示与本人号码缺验证码或验证码错误时相同（2.5.0 提示「号码不存在」，未发布版本起改为这样，见 [CHANGELOG](./CHANGELOG.md)）。以前输错一次密码后表单就接受其他账户的凭据，只靠 Keycloak 最后的会话检查拒绝。自定义主题在 `usernameHidden` 为真时不必提交用户名。纯短信的 `Phone Credit Login Form` 同样锁定（未发布，见 [CHANGELOG](./CHANGELOG.md)）：登录页带 `usernameHidden` 与 `registrationDisabled`，只接受该用户本人的号码，其他号码的处理与上面的短信分支相同；从忘记密码页返回登录页时不按忘记密码页选中的用户锁定。`login-with-phone.ftl` 在 `usernameHidden` 为真时应隐藏注册入口与「记住我」，号码仍由用户填写。
+**重新登录时锁定用户：** 自 2.5.0 起，流程前一步已经确定用户时（例如客户端带 `prompt=login` 或 `max_age` 要求已登录用户重新登录，`Cookie` 认证器把 SSO 用户放进认证会话），本表单与 Keycloak 原生表单一样锁定该用户：登录页隐藏用户名输入框（`usernameHidden`）、不显示注册入口，密码与通行密钥只认这个用户，输错密码也不会解除锁定；短信分支只接受该用户本人的号码，其他号码不校验验证码就拒绝，不消费验证码，页面提示与本人号码缺验证码或验证码错误时相同（2.5.0 提示「号码不存在」，2.6.0 起统一提示，见 [CHANGELOG](./CHANGELOG.md)）。以前输错一次密码后表单就接受其他账户的凭据，只靠 Keycloak 最后的会话检查拒绝。自定义主题在 `usernameHidden` 为真时不必提交用户名。纯短信的 `Phone Credit Login Form` 同样锁定（自 2.6.0 起，见 [CHANGELOG](./CHANGELOG.md)）：登录页带 `usernameHidden` 与 `registrationDisabled`，只接受该用户本人的号码，其他号码的处理与上面的短信分支相同；从忘记密码页返回登录页时不按忘记密码页选中的用户锁定。`login-with-phone.ftl` 在 `usernameHidden` 为真时应隐藏注册入口与「记住我」，号码仍由用户填写。
 
-**记住我：** 两个表单的短信登录与 Keycloak 原生表单一样处理「记住我」（未发布，见 [CHANGELOG](./CHANGELOG.md)）：只有 realm 开启「记住我」（realm 设置（Realm settings）> 登录（Login）> 记住我（Remember me））时，表单字段 `rememberMe=on` 才生效；前一步已确定用户时（重新登录）不改前一步留下的设置。
+**记住我：** 两个表单的短信登录与 Keycloak 原生表单一样处理「记住我」（自 2.6.0 起，见 [CHANGELOG](./CHANGELOG.md)）：只有 realm 开启「记住我」（realm 设置（Realm settings）> 登录（Login）> 记住我（Remember me））时，表单字段 `rememberMe=on` 才生效；前一步已确定用户时（重新登录）不改前一步留下的设置。
 
 **暴力破解检测的部署建议：** 本表单的错误密码会计数，知道某人用户名、邮箱或（开启 `phoneAsUsername` 时）已验证号码的人就能故意输错密码把对方锁住，锁定期间对方连短信验证码也登不进来。开启暴力破解检测时，在 realm 设置（Realm settings）> 安全防御（Security defenses）> 暴力破解检测（Brute force detection）把暴力破解模式（Brute Force Mode）设为暂时锁定（Lockout temporarily），不要用永久锁定（Lockout permanently）或先暂时锁定、之后永久锁定（Lockout permanently after temporary lockout）：永久锁定会禁用账户，要等管理员手动启用，用户无法自助恢复。同时在反向代理或网关上按来源 IP 给登录表单的提交（`/realms/<realm>/login-actions/authenticate`）限流；直授流程启用了 `direct-grant-validate-username-phone` 时，token 端点（`/realms/<realm>/protocol/openid-connect/token`）同样限流。
 
@@ -456,7 +456,7 @@ Release 附件取 `target/providers/` 的六个 provider jar，并标清可选�
 
 ## 版本与升级
 
-当前发布版本为 **2.5.0**，未发布源码的 Keycloak 基线为 **26.8.4**。版本历史见 [CHANGELOG.md](./CHANGELOG.md)，接口和安全迁移见 [API.md](./API.md#前端迁移步骤)。
+当前版本为 **2.6.0**，Keycloak 基线为 **26.8.4**。版本历史见 [CHANGELOG.md](./CHANGELOG.md)，接口和安全迁移见 [API.md](./API.md#前端迁移步骤)。
 
 ### 已知限制
 
